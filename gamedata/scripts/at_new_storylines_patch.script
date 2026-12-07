@@ -1,0 +1,17 @@
+-- New Storylines: the stock timer starts a stage from what one player carries (the informer's PDA, the Yantar case, the decryptor); the host runs it as each player.
+
+local OLD_update = operacia_monolith and operacia_monolith.actor_on_update
+
+local function actor_on_update()
+    if time_global() < operacia_monolith.tg then return end
+    for _, player in pairs(CoopManager:Players()) do
+        operacia_monolith.tg = 0
+        IRunAs(player, nil, OLD_update)
+    end
+end
+
+function Patch()
+    if not IIsHost() or not operacia_monolith then return end
+    UnregisterScriptCallback("actor_on_update", OLD_update)
+    RegisterScriptCallback("actor_on_update", actor_on_update)
+end

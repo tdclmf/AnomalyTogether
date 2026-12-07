@@ -1,0 +1,52 @@
+<w>
+	<notice x="14" y="620" width="330" height="100" stretch="1">
+		<back x="0" y="0" width="330" height="100" stretch="1">
+			<texture r="13" g="19" b="20" a="200">ui\ui_at\ui_fill</texture>
+		</back>
+		<title x="12" y="8" width="306" height="22" stretch="1">
+			<text complex_mode="0" r="210" g="191" b="131" align="l" vert_align="c" font="letterica18"/>
+		</title>
+		<details x="12" y="32" width="306" height="20" stretch="1">
+			<text complex_mode="0" r="205" g="210" b="205" align="l" vert_align="c" font="letterica16"/>
+		</details>
+		<install x="12" y="62" width="145" height="28" stretch="1">
+			<texture>ui_button_ordinary</texture>
+			<text font="letterica16">st_at_update_install</text>
+		</install>
+		<changes x="173" y="62" width="145" height="28" stretch="1">
+			<texture>ui_button_ordinary</texture>
+			<text font="letterica16">st_at_update_changelog</text>
+		</changes>
+	</notice>
+
+	<dialog x="173" y="134" width="677" height="500" stretch="1">
+		<back x="0" y="0" width="677" height="500" stretch="1">
+			<texture>ui_inGame2_message_box</texture>
+		</back>
+		<caption x="40" y="22" width="597" height="26" stretch="1">
+			<text complex_mode="0" r="240" g="240" b="240" align="c" vert_align="c" font="letterica18"/>
+		</caption>
+		<note x="40" y="52" width="597" height="40" stretch="1">
+			<text complex_mode="1" r="225" g="180" b="100" align="c" vert_align="c" font="letterica16"/>
+		</note>
+		<scroll x="40" y="96" width="597" height="336" always_show_scroll="0" stretch="1"/>
+		<text x="0" y="0" width="575" height="20" stretch="1">
+			<text complex_mode="1" r="225" g="225" b="225" align="l" vert_align="t" font="letterica16"/>
+		</text>
+		<list x="40" y="96" width="597" height="336" item_height="24" can_select="1" always_show_scroll="0" stretch="1">
+			<font font="letterica16"/>
+		</list>
+		<ok x="275" y="450" width="127" height="28" stretch="1">
+			<texture>ui_button_ordinary</texture>
+			<text font="letterica18">Btn_OK</text>
+		</ok>
+		<install x="209" y="450" width="127" height="28" stretch="1">
+			<texture>ui_button_ordinary</texture>
+			<text font="letterica18">st_at_update_install_build</text>
+		</install>
+		<cancel x="341" y="450" width="127" height="28" stretch="1">
+			<texture>ui_button_ordinary</texture>
+			<text font="letterica18">Btn_Cancel</text>
+		</cancel>
+	</dialog>
+</w>

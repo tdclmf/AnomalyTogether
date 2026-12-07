@@ -1,0 +1,9 @@
+; the guards are squads the host spawns and releases around the player
+@[guards_spawner]
+actor_on_update = spawn_guard
+server_entity_on_unregister = server_entity_on_unregister
+on_enemy_eval = on_enemy_eval
+actor_on_first_update = delete_all_guards
+on_key_press = on_key_press_dbg
+save_state = save_state
+load_state = load_state

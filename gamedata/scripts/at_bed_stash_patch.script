@@ -1,0 +1,89 @@
+-- Linked Bedside Stashes: the boxes and the one shared storage are the host's server objects; every player (the host too) asks the host to bring the storage and opens its window itself.
+
+local OLD_inventory_table = ui_hud_dotmarks and ui_hud_dotmarks.get_inventory_table
+
+-- HOST
+
+-- an object is online for every player while any player is near it: the storage stays where it is, and a player asks for it
+-- only when it is not online for him (nobody is near it, or it is on another level), then it is moved under him.
+-- Online here is online for every player, so a request that raced it (a second press, a peer) moves nothing: the move
+-- would respawn it under an open window, which then has no box
+function OnOpen()
+    if not IIsHost() then return end
+    local mod = bed_stash_mcm
+    local actor = CoopManager:RpcSender()
+    local p = actor:position()
+    local below = vector():set(p.x, p.y - mod.BELOW, p.z)
+    local se = mod.ours(mod.state.storage, mod.STORAGE)
+    if se then
+        if not level.object_by_id(se.id) then
+            alife():teleport_object(se.id, actor:game_vertex_id(), actor:level_vertex_id(), below)
+        end
+    else
+        se = alife_create(mod.STORAGE, below, actor:level_vertex_id(), actor:game_vertex_id())
+        mod.state.storage = se.id
+        mod.untrack(se.id)
+        CoopManager:rpc_all("at_bed_stash_patch", "OnStorageId", ISerialize({ id = se.id }))
+    end
+    IRpcToActor(actor, "at_bed_stash_patch", "OnStorage", ISerialize({ id = se.id, expected = mod.stored_count(se.id) }))
+end
+
+-- PEER
+
+-- the other players learn the storage when it is made, so that they find it online without asking
+function OnStorageId(data)
+    bed_stash_mcm.state.storage = data.id
+end
+
+function OnStorage(data)
+    bed_stash_mcm.state.storage = data.id
+    bed_stash_mcm.open_when_online("loot", data.expected)
+end
+
+-- the box is always empty: its dot (dotmarks) lists what the shared storage holds, from the server objects every machine mirrors
+local function inventory_table(box, id)
+    if not box or box:section() ~= "bed_stash_box" then return OLD_inventory_table(box, id) end
+    local items = {}
+    local se = bed_stash_mcm.ours(bed_stash_mcm.state.storage, bed_stash_mcm.STORAGE)
+    if se then
+        for child in alife():get_children(se) do items[child] = alife_object(child):section_name() end
+    end
+    return items, table.size(items)
+end
+
+-- every dot of a bed box lists its items again
+local function coop_box_changed(id)
+    if id ~= bed_stash_mcm.state.storage then return end
+    for _, box_id in pairs(bed_stash_mcm.state.boxes) do
+        local invbox = ui_hud_dotmarks.cfg.invboxes[box_id]
+        if invbox then invbox.items = nil end
+        local mark = ui_hud_dotmarks.get_mark(box_id)
+        if mark then mark.refresh_container_now, mark.update_weight_now = true, true end
+    end
+end
+
+-- taking everything from the empty box would do nothing; the list the provider kept in the save is the empty box's
+local function dotmarks_on_marker_init(args, mark)
+    if args.section ~= "bed_stash_box" then return end
+    args.no_sec, mark.no_sec = true, true
+    ui_hud_dotmarks.cfg.invboxes[args.id].items = nil
+end
+
+-- the engine starts the box on the key press and dotmarks repeats it on release, refusing every container window in between:
+-- a window asked for during the press is refused too and cannot be asked again while it waits for the answer
+local function bring_storage(mode)
+    if bed_stash_mcm.opening or ui_hud_dotmarks and ui_hud_dotmarks.cfg.block_loot_window then return end
+    local storage = bed_stash_mcm.storage_here()
+    if storage then return ui_inventory.bed_stash_base_start(mode, storage) end
+    if IIsHost() then OnOpen() else OnICustomScriptAction("at_bed_stash_patch", "OnOpen", "", true, 0) end
+end
+
+function Patch()
+    if not bed_stash_mcm then return end
+    bed_stash_mcm.bring_storage = bring_storage
+    if ui_hud_dotmarks then
+        ui_hud_dotmarks.get_inventory_table = inventory_table
+        RegisterScriptCallback("dotmarks_on_marker_init", dotmarks_on_marker_init)
+        RegisterScriptCallback("coop_box_changed", coop_box_changed)
+    end
+end

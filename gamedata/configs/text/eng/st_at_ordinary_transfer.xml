@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<string_table>
+  <string id="ui_mm_anomaly_together_at_game_transfer_mode"><text>Ordinary transitions</text></string>
+  <string id="ui_mm_anomaly_together_at_game_transfer_mode_desc"><text>The host chooses how ordinary level transitions work. Immediate moves everyone when one player enters the transition. Everyone near waits for all connected players within the native transition radius. Fast Travel uses its own rules.</text></string>
+  <string id="st_at_transfer_immediate"><text>Immediate</text></string>
+  <string id="st_at_transfer_everyone_near"><text>Everyone near the transition</text></string>
+</string_table>

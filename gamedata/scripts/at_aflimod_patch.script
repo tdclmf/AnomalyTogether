@@ -1,0 +1,10 @@
+-- AFLIMOD: the mod rolls an npc's intel only while the host's own actor talks to it; a peer's talk is a session the host begins as that peer.
+
+local function coop_dialog_started(npc_id)
+    aflimod.init_npc_intel(level.object_by_id(npc_id))
+end
+
+function Patch()
+    if not IIsHost() or not aflimod then return end
+    RegisterScriptCallback("coop_dialog_started", coop_dialog_started)
+end

@@ -1,0 +1,96 @@
+-- Milspec PDA: faction access progress and resets are the host's, one ledger for the party; a peer's reads go to the host and the ledger comes back.
+
+local OLD_progress = item_milpda and item_milpda.check_for_pda_progress
+local OLD_reset = item_milpda and item_milpda.faction_access_reset_check
+local OLD_notify = item_milpda and item_milpda.notify_visibility
+local OLD_save_marks = ish_kill_tracker and ish_kill_tracker.save_state
+
+-- HOST
+
+local function snapshot()
+    local rows = {}
+    for comm, row in pairs(item_milpda.fd) do
+        rows[comm] = { progress = row.progress or 0, req = row.req,
+            reset = row.reset or false, unlocked = row.unlocked or false, unlocked_c = row.unlocked_c or false }
+    end
+    return rows
+end
+
+local function send_state()
+    CoopManager:rpc_all("at_milspec_pda_patch", "OnState", ISerialize(snapshot()))
+end
+
+function RequestState()
+    if not IIsHost() then return end
+    IRpcToActor(CoopManager:RpcSender(), "at_milspec_pda_patch", "OnState", ISerialize(snapshot()))
+end
+
+function OnRead(data)
+    if not IIsHost() then return end
+    local item = level.object_by_id(data.id)
+    if not item then return end
+    IRunAs(CoopManager:RpcSender(), nil, OLD_progress, item, data.method)
+    send_state()
+end
+
+local function check_progress(item, method)
+    OLD_progress(item, method)
+    send_state()
+end
+
+local function faction_access_reset_check(comm)
+    local before = ISerialize(snapshot())
+    OLD_reset(comm)
+    if before ~= ISerialize(snapshot()) then send_state() end
+end
+
+-- the access notice is read against each player's own faction and PDA
+local function notify_visibility(comm, onoff)
+    for _, player in pairs(CoopManager:Players()) do
+        IRunAs(player, nil, OLD_notify, comm, onoff)
+    end
+end
+
+-- BOTH
+
+-- the stock save keeps the previous list once the last mark is gone: a looted corpse came back after a reload or a rejoin
+local function save_marks(data)
+    if data.milpda then data.milpda.tracked_bodies = nil end
+    OLD_save_marks(data)
+end
+
+-- PEER
+
+function OnState(rows)
+    if IIsHost() then return end
+    for comm, values in pairs(rows) do
+        local row = item_milpda.fd[comm]
+        if row then
+            row.progress, row.req = values.progress, values.req
+            row.reset, row.unlocked, row.unlocked_c = values.reset or nil, values.unlocked or nil, values.unlocked_c or nil
+        end
+    end
+end
+
+local function request_progress(item, method)
+    if not item_device.device_npc_pda[item:section()] then return end
+    OnICustomScriptAction("at_milspec_pda_patch", "OnRead", ISerialize({ id = item:id(), method = method }), true, 0)
+end
+
+local function request_state()
+    OnICustomScriptAction("at_milspec_pda_patch", "RequestState", "", true, 0)
+end
+
+function Patch()
+    if not item_milpda or not ish_kill_tracker then return end
+    ish_kill_tracker.save_state = save_marks
+    if IIsHost() then
+        item_milpda.check_for_pda_progress = check_progress
+        item_milpda.faction_access_reset_check = faction_access_reset_check
+        item_milpda.notify_visibility = notify_visibility
+        return
+    end
+    item_milpda.check_for_pda_progress = request_progress
+    item_milpda.faction_access_reset_check = NOP
+    RegisterScriptCallback("coop_alife_ready", request_state)
+end

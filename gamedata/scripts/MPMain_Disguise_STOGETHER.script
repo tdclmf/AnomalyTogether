@@ -1,0 +1,59 @@
+-- Suspicion of disguised players: a peer runs the stock suspicion on the stalkers' native vision answers; the relation and goodwill hits of an exposure reach the host as the engine's relation writes, outfit patches travel with the outfit.
+
+-- The state of a patch torn off an outfit is the outfit's: Items carries it with the outfit to whoever holds it,
+-- true or false for every faction outfit, and the holder's tearing reaches the host the same way.
+local PATCH = "unpatched"
+
+local function faction_outfit(item)
+    return IsOutfit(item) and ini_sys:r_string_ex(item:section(), "community") ~= nil
+end
+
+local function read_patch(item)
+    if faction_outfit(item) then return se_load_var(item:id(), item:name(), PATCH) == true end
+end
+
+local function write_patch(item, unpatched, save)
+    save(item:id(), item:name(), PATCH, unpatched or nil)
+    -- the worn outfit is read again on the next update
+    local worn = db.actor and db.actor:item_in_slot(7)
+    if worn and worn:id() == item:id() then gameplay_disguise.disguise_equipment[7] = 0 end
+end
+
+-- FACTION
+
+local OLD_set_true_community = set_actor_true_community
+
+-- the faction is kept on the player's own machine: a dialog the host runs as a peer asks and checks that peer, not the host's faction
+local function set_true_community(new_comm, now)
+    if IsActorLocal(db.actor) then return OLD_set_true_community(new_comm, now) end
+    IRpcToActor(db.actor, "MPMain_Disguise_STOGETHER", "OnTrueCommunity", ISerialize({ faction = new_comm, now = now }))
+end
+
+function OnTrueCommunity(data)
+    set_actor_true_community(data.faction, data.now)
+end
+
+-- PEER
+
+-- A character made here never chose a faction in the menu, so the stock default is whatever community the actor has when the game loads:
+-- after a session in a disguise that is the disguise, for good. The first one is recorded with the personal state and given back on every load.
+local function actor_on_first_update()
+    local state = alife_storage_manager.get_state()
+    if state.default_faction then gameplay_disguise.update_default(state.default_faction) end
+    state.default_faction = state.default_faction or gameplay_disguise.get_default_comm()
+end
+
+function Patch()
+    MPMain_Items_STOGETHER.Declare(PATCH, read_patch, write_patch)
+    _G.get_actor_true_community = function() return MPMain_ClientState_STOGETHER.DefaultFaction(db.actor) end
+    _G.set_actor_true_community = set_true_community
+    -- the stock exposure passes the player's faction where the goodwill call wants the player's id
+    gameplay_disguise.game_relations = setmetatable({
+        change_factions_community_num = function(community, _, delta)
+            game_relations.change_factions_community_num(community, AC_ID, delta)
+        end,
+    }, { __index = game_relations })
+    if IIsHost() then return end
+
+    RegisterScriptCallback("actor_on_first_update", actor_on_first_update)
+end

@@ -1,0 +1,403 @@
+-- MPMain_STOGETHER: project globals and the one place that calls every Patch(); without the globals no co-op script can find the roster, the sender or the host.
+
+AddScriptCallback("coop_alife_ready")
+AddScriptCallback("coop_paused_frame")
+AddScriptCallback("coop_actor_on_item_take")
+AddScriptCallback("coop_actor_on_item_drop")
+AddScriptCallback("coop_actor_on_weapon_fired")
+AddScriptCallback("coop_npc_on_use")
+AddScriptCallback("coop_player_joined")
+AddScriptCallback("coop_player_left")
+AddScriptCallback("coop_player_downed")
+AddScriptCallback("coop_player_revived")
+AddScriptCallback("coop_level_changing")
+AddScriptCallback("coop_personal_saved")
+AddScriptCallback("coop_player_dying")
+AddScriptCallback("coop_player_died")
+AddScriptCallback("coop_arena_gear_stowed")
+AddScriptCallback("coop_arena_gear_back")
+AddScriptCallback("coop_arena_gear_ready")
+AddScriptCallback("coop_kit_worn")
+AddScriptCallback("coop_azazel_became")
+AddScriptCallback("coop_dialog_started")
+AddScriptCallback("coop_save_completed")
+
+function _G.IIsHost()
+    return CoopManager:IIsHost()
+end
+
+-- Is this player the one sitting at this machine? IRunAs swaps db.actor, so db.actor is not the answer on the host; a peer's actor is not local there.
+function _G.IsActorLocal(actor)
+    return actor:netid() == GetMySNETID()
+end
+
+-- the do-nothing function that a patch puts in place of a provider function a peer must not run
+function _G.NOP() end
+function _G.RETURN_TRUE() return true end
+function _G.RETURN_FALSE() return false end
+
+function _G.ISerialize(tbl)
+    local out = {}
+    for key, value in pairs(tbl) do
+        local encoded
+        if type(value) == "string" then
+            encoded = string.format("%q", value)
+        elseif type(value) == "boolean" then
+            encoded = tostring(value)
+        elseif type(value) == "number" then
+            encoded = (value == value and value - value == 0) and tostring(value) or nil
+        elseif type(value) == "table" then
+            encoded = ISerialize(value)
+        elseif type(value) == "userdata" and value.x and value.y and value.z then
+            encoded = string.format("{%s,%s,%s}", tostring(value.x), tostring(value.y), tostring(value.z))
+        end
+
+        if encoded and type(key) == "string" then
+            out[#out + 1] = string.format("[%q]=%s", key, encoded)
+        elseif encoded and type(key) == "number" then
+            out[#out + 1] = string.format("[%s]=%s", tostring(key), encoded)
+        end
+    end
+
+    table.sort(out)
+    return "{" .. table.concat(out, ",") .. "}"
+end
+
+-- Host to one player. The local player (the host's actor, id 0) is called directly, anyone else goes over the wire.
+function _G.IRpcToActor(actor, module, fn, args)
+    if actor:id() ~= 0 then
+        return OnICustomScriptAction(module, fn, args or "", false, actor:netid())
+    end
+    IRunAs(actor, nil, function() CoopManager:rpc_local(module .. "." .. fn, args or "") end)
+end
+
+-- how many player swaps are open (IRunAs and the dialog steps of Tasks); code that sweeps all players asks it
+run_as_depth = 0
+dialog_npc_id = false
+
+-- a timer made as another player names that player: two players' identical keys are two timers, not a repeat to skip.
+-- Code that cancels a player's timer from outside IRunAs takes the key from here.
+function TimerKey(act_id, actor_id)
+    if actor_id == 0 or tostring(act_id):find("@p%d+$") then return act_id end
+    return act_id .. "@p" .. actor_id
+end
+
+-- _G and the scripts with timers of their own (configs/coop_timers.ltx [timer_modules]), filled when the game starts
+local timer_modules = { _G }
+local TIMER_NAMES = { "CreateTimeEvent", "RemoveTimeEvent", "ResetTimeEvent" }
+
+-- stock bind_restrictor records a zone only for the local actor, so another player's zones are found by geometry
+local real_zones = db.actor_inside_zones
+
+function ZoneHolds(name, actor)
+    local zone = db.zone_by_name[name]
+    if not (zone and zone:is_space_restrictor()) then
+        return real_zones[name]
+    end
+    if zone:inside(actor:position()) then
+        return zone
+    end
+end
+
+-- Swaps in a player (and the talking npc when given) until leave_as: stock scripts read one db.actor and one used_npc_id.
+-- Timers created inside run as that player when they fire.
+function enter_as(actor, npc)
+    local actor_id, npc_id = actor:id(), npc and npc:id()
+    local saved = { actor = db.actor, id = AC_ID, npc = GetEvent("used_npc_id"), dialog_npc_id = dialog_npc_id,
+        zones = db.actor_inside_zones, timers = {}, sim_actor = CoopManager:run_as(actor_id), story_actor = story_objects.object_id_by_story_id.actor }
+    story_objects.object_id_by_story_id.actor = actor_id
+    for _, timers in ipairs(timer_modules) do
+        for _, name in ipairs(TIMER_NAMES) do
+            local original = rawget(timers, name)
+            if original ~= nil then saved.timers[#saved.timers + 1] = { timers, name, original } end
+        end
+    end
+    db.actor, _G.AC_ID = actor, actor_id
+    db.actor_inside_zones = actor_id == 0 and real_zones or setmetatable({}, { __index = function(_, name) return ZoneHolds(name, actor) end })
+    run_as_depth = run_as_depth + 1
+    if npc_id then
+        dialog_npc_id = npc_id
+        SetEvent("used_npc_id", npc_id)
+    end
+    for _, timer in ipairs(saved.timers) do
+        local original = timer[3]
+        if timer[2] == "RemoveTimeEvent" then
+            timer[1][timer[2]] = function(ev_id, act_id) return original(ev_id, TimerKey(act_id, actor_id)) end
+        elseif timer[2] == "ResetTimeEvent" then
+            timer[1][timer[2]] = function(ev_id, act_id, delay) return original(ev_id, TimerKey(act_id, actor_id), delay) end
+        else
+            timer[1][timer[2]] = function(ev_id, act_id, delay, timer_fn, ...)
+                local timer_args, timer_count = { ... }, select("#", ...)
+                return original(ev_id, TimerKey(act_id, actor_id), delay, function()
+                    -- the player and the npc are found again when it fires: either may be gone by then
+                    local player = CoopManager:Players()[actor_id]
+                    if not player then return true end
+                    return IRunAs(player, npc_id and level.object_by_id(npc_id), timer_fn, unpack(timer_args, 1, timer_count))
+                end)
+            end
+        end
+    end
+    return saved
+end
+
+function leave_as(saved)
+    for _, timer in ipairs(saved.timers) do timer[1][timer[2]] = timer[3] end
+    dialog_npc_id = saved.dialog_npc_id
+    db.actor, _G.AC_ID = saved.actor, saved.id
+    db.actor_inside_zones = saved.zones
+    CoopManager:run_as(saved.sim_actor)
+    story_objects.object_id_by_story_id.actor = saved.story_actor
+    run_as_depth = run_as_depth - 1
+    SetEvent("used_npc_id", saved.npc)
+end
+
+function _G.IRunAs(actor, npc, fn, ...)
+    return pcall_with_restore(enter_as, leave_as, actor, npc, fn, ...)
+end
+
+-- fn runs as the player when who is a player other than the host's own, which is the actor already; otherwise as it is
+function _G.IRunAsPlayer(who, fn, ...)
+    if who and who:id() ~= 0 and IsPlayer(who:id()) then return IRunAs(who, nil, fn, ...) end
+    return fn(...)
+end
+
+-- the stock item name cache holds one section's name, marked or not, and collect_translations keeps the lists it translated: neither may carry text across the scope
+local function clear_text_caches()
+    ui_item.last_n_sec = nil
+    empty_table(utils_data.cache_translated)
+end
+
+local function keep_text_ids()
+    local previous = CoopManager:shared_text(true)
+    if not previous then clear_text_caches() end
+    return previous
+end
+
+local function restore_text_ids(previous)
+    CoopManager:shared_text(previous)
+    if not previous then clear_text_caches() end
+end
+
+-- Text composed inside is for every player: game.translate_string and character_name keep the string ids, each machine shows its own language
+function _G.ISharedText(fn, ...)
+    return pcall_with_restore(keep_text_ids, restore_text_ids, nil, nil, fn, ...)
+end
+
+local function instant_death_on() CoopManager:set_instant_death(true) end
+local function instant_death_off() CoopManager:set_instant_death(false) end
+
+-- A death made inside is final: the kill runs on the owner's machine and the engine carries the flag to the host. The flag is cleared even when fn errors
+function _G.IInstantDeath(fn, ...)
+    return pcall_with_restore(instant_death_on, instant_death_off, nil, nil, fn, ...)
+end
+
+-- Plays a sound here; every other player hears it at the same place
+function _G.ISound(sound, where)
+    CoopManager:play_sound(sound, where and where.id and where:position() or where or db.actor:position())
+end
+
+-- on the host, stock code running as another player shows and plays for that player, on that player's machine
+
+local PLAYER_EFFECTS = { "add_cam_effector", "remove_cam_effector", "add_pp_effector", "remove_pp_effector" }
+
+function OnPlayerSound(data)
+    local position = data.pos and vector():set(data.pos.x, data.pos.y, data.pos.z) or VEC_ZERO
+    sound_object(data.file):play_no_feedback(db.actor, data.flags, 0, position, 1, 1)
+end
+
+function OnPlayerThemeSound(data)
+    xr_sound.set_sound_play(AC_ID, data.sound)
+end
+
+function OnPlayerEffect(data)
+    level[data.fn](unpack(data.args))
+end
+
+function OnPlayerMessage(data)
+    actor_menu.set_msg(data.typ, data.msg, data.tm, data.clr)
+end
+
+local SM_INTRO = 4
+
+-- the prefixes of a coop_sounds.ltx section, written with /
+local function load_prefixes(section)
+    local prefixes = {}
+    for prefix in pairs(utils_data.collect_section(ini_file("coop_sounds.ltx"), section, true)) do
+        prefixes[#prefixes + 1] = prefix:lower():gsub("/", "\\")
+    end
+    return prefixes
+end
+
+-- the 2D sound files of the player that the others hear too
+local replicated_2d = load_prefixes("replicated_2d")
+
+-- sounds a player's machine plays at an object that is no player and no creature
+local replicated_at_object = load_prefixes("replicated_at_object")
+
+-- sounds that only their own player hears, 2D or at a place
+local player_only = load_prefixes("player_only")
+
+local function has_prefix(file, prefixes)
+    file = file:lower():gsub("/", "\\"):gsub("\\+", "\\")
+    for _, prefix in ipairs(prefixes) do
+        if file:find(prefix, 1, true) == 1 then return true end
+    end
+    return false
+end
+
+-- A player's own sounds, and every 3D sound the host's scripts play on an NPC or a mutant: their logic runs on the host alone.
+-- A client skips the copy of one its own scripts play on that creature too (script_sound_sync).
+local function sound_replicates(file, object, flags)
+    if not object or not db.actor or flags >= SM_INTRO then return false end
+    local own = object:id() == db.actor:id()
+    -- the cheap tests first: this runs for every script sound, a footstep of every creature included
+    if not own and not IsStalker(object) and not IsMonster(object) then
+        return flags < sound_object.s2d and has_prefix(file, replicated_at_object) and not has_prefix(file, player_only)
+    end
+    if not own and not (IIsHost() and flags < sound_object.s2d and not IsPlayer(object:id()) and (IsStalker(object) or IsMonster(object))) then
+        return false
+    end
+    if has_prefix(file, player_only) then return false end
+    return not own or flags < sound_object.s2d or has_prefix(file, replicated_2d)
+end
+
+function on_game_start()
+    for name in pairs(utils_data.collect_section(ini_file("coop_timers.ltx"), "timer_modules", true)) do
+        if _G[name] then timer_modules[#timer_modules + 1] = _G[name] end
+    end
+    local original_sound = _G.COnBeforePlayScriptSound
+    _G.COnBeforePlayScriptSound = function(file, position, object, flags)
+        if IIsHost() and object and object:id() ~= 0 and IsPlayer(object:id()) and (flags == sound_object.s2d or has_prefix(file, player_only)) then
+            local pos = flags ~= sound_object.s2d and position and { x = position.x, y = position.y, z = position.z }
+            IRpcToActor(object, "MPMain_STOGETHER", "OnPlayerSound", ISerialize({ file = file, pos = pos, flags = flags }))
+            return { volume_mult = 0 }
+        end
+        local result = original_sound(file, position, object)
+        if not sound_replicates(file, object, flags) then return result end
+        result = result or {}
+        result.replicate = true
+        return result
+    end
+    if IIsHost() then
+        local original_theme = xr_sound.set_sound_play
+        xr_sound.set_sound_play = function(npc_id, sound, ...)
+            if npc_id == 0 or not IsPlayer(npc_id) then return original_theme(npc_id, sound, ...) end
+            IRpcToActor(level.object_by_id(npc_id), "MPMain_STOGETHER", "OnPlayerThemeSound", ISerialize({ sound = sound }))
+        end
+        for _, name in ipairs(PLAYER_EFFECTS) do
+            local original = level[name]
+            level[name] = function(...)
+                -- an effect with a script callback stays here: the callback belongs to the host's script
+                if not db.actor or db.actor:id() == 0 or (select(4, ...) or "") ~= "" then return original(...) end
+                IRpcToActor(db.actor, "MPMain_STOGETHER", "OnPlayerEffect", ISerialize({ fn = name, args = { ... } }))
+                return 0
+            end
+        end
+        local original_msg = actor_menu.set_msg
+        actor_menu.set_msg = function(typ, msg, tm, clr)
+            if not db.actor or db.actor:id() == 0 then return original_msg(typ, msg, tm, clr) end
+            IRpcToActor(db.actor, "MPMain_STOGETHER", "OnPlayerMessage", ISerialize({ typ = typ, msg = msg, tm = tm, clr = clr }))
+        end
+    end
+
+    MPMain_ClientState_STOGETHER.Patch()
+    MPMain_Items_STOGETHER.Patch()
+    MPMain_Starter_STOGETHER.Patch()
+    MPMain_Loot_STOGETHER.Patch()
+    MPMain_Dialogs_STOGETHER.Patch()
+    MPMain_Combat_STOGETHER.Patch()
+    MPMain_Progression_STOGETHER.Patch()
+    MPMain_Tasks_STOGETHER.Patch()
+    MPMain_Downed_STOGETHER.Patch()
+    MPMain_Azazel_STOGETHER.Patch()
+    MPMain_Saving_STOGETHER.Patch()
+    MPMain_Travel_STOGETHER.Patch()
+    MPMain_Weather_STOGETHER.Patch()
+    MPMain_SurgeManager_STOGETHER.Patch()
+    MPMain_Sim_STOGETHER.Patch()
+    MPMain_Knowledge_STOGETHER.Patch()
+    MPMain_Stash_STOGETHER.Patch()
+    MPMain_Mines_STOGETHER.Patch()
+    MPMain_Visited_STOGETHER.Patch()
+    MPMain_Radio_STOGETHER.Patch()
+    MPMain_ObjectSound_STOGETHER.Patch()
+    MPMain_Warfare_STOGETHER.Patch()
+    MPMain_Eco_STOGETHER.Patch()
+    MPMain_Meet_STOGETHER.Patch()
+    MPMain_Logic_STOGETHER.Patch()
+    MPMain_Disguise_STOGETHER.Patch()
+    MPMain_Arena_STOGETHER.Patch()
+    MPMain_Debug_STOGETHER.Patch()
+    MPMain_Chat_STOGETHER.Patch()
+    MPMain_PartyHUD_STOGETHER.Patch()
+    MPMain_PeerMarkers_STOGETHER.Patch()
+    MPMain_WorldItems_STOGETHER.Patch()
+    MPMain_World_STOGETHER.Patch()
+
+    if not IIsHost() then
+        MPMain_Client_STOGETHER.Patch()
+    end
+    MPMain_Addons_STOGETHER.Patch()
+end
+
+-- ENGINE
+
+function OnPausedFrame()
+    SendScriptCallback("coop_paused_frame")
+end
+
+function OnAlifeReady()
+    SendScriptCallback("coop_alife_ready")
+end
+
+function OnPlayerJoined(id)
+    SendScriptCallback("coop_player_joined", id)
+end
+
+function OnPlayerLeft(id)
+    SendScriptCallback("coop_player_left", id)
+end
+
+function OnPlayerDowned(id)
+    SendScriptCallback("coop_player_downed", id)
+end
+
+function OnPlayerRevived(id)
+    SendScriptCallback("coop_player_revived", id)
+end
+
+function OnPlayAnimation(id, motion, section, seconds)
+    local actor = level.object_by_id(id)
+    if not actor then return end
+    actor:play_animation(motion, section, seconds)
+end
+
+function OnAnchoredAnimation(id, motion, section, seconds, anchor, destination)
+    local actor = level.object_by_id(id)
+    if not actor then return end
+    actor:play_anchored_animation(motion, section, seconds,
+        vector():set(unpack(anchor)), vector():set(unpack(destination)))
+end
+
+function OnStopAnimation(id, render_time)
+    local actor = level.object_by_id(id)
+    if not actor then return end
+    actor:stop_animation(render_time)
+end
+
+-- A peer's item is made for the peer who asked; the host's own call (the sender is the host's actor) names the player by id.
+function OnSpawnItem(section, id, props, raw)
+    if not IIsHost() then return end
+    local sender = CoopManager:RpcSender()
+    local owner = sender and (sender:id() ~= 0 and sender or level.object_by_id(id))
+    if not owner then return end
+    if raw then
+        IRunAs(owner, nil, alife_create, section, owner, true)
+    else
+        IRunAs(owner, nil, alife_create_item, section, owner, props)
+    end
+end
+
+function OnRelease(id)
+    if alife_object(id) then alife_release_id(id) end
+end

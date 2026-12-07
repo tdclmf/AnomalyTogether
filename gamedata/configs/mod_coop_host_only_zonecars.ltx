@@ -1,0 +1,11 @@
+; Zone Cars: the dealers and their chair are objects the host creates and moves, and so is the repair bay's route
+@[vehicle_dealer]
+actor_on_update = actor_update
+
+@[zonecars_vasyan]
+actor_on_update = actor_update
+server_entity_on_register = chair_registered
+server_entity_on_unregister = chair_unregistered
+
+@[zonecars_repair]
+actor_on_update = actor_update

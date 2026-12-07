@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+  <string id="st_at_revive_title"><text>Возрождение</text></string>
+  <string id="st_at_revive_no_medkit"><text>Невозможно поднять: нет аптечки</text></string>
+  <string id="st_at_revive_item_lost"><text>Потрачен один заряд на подъём: %s</text></string>
+  <string id="st_at_wf_point_captured"><text>%s: точка захвачена — %s</text></string>
+  <string id="st_at_wf_point_lost"><text>%s захватили вашу точку — %s</text></string>
+  <string id="st_at_paw_remove_pin"><text>Убрать метку</text></string>
+</string_table>

@@ -1,0 +1,18 @@
+; Z.H.O.P.A. ALIFE: the repair of a smart terrain's services is the host's simulation; a peer's mirror NPCs have none of it to run and its own run would be a second one. The rest of the mod's simulation is switched off on a peer by mod_coop_peer_stubs_zhopa2.ltx (its runtime never reports ready there)
+@[zhopa2_smart_service_slot_doctor]
+actor_on_update = on_actor_update
+npc_on_update = on_npc_update
+
+; the daily revision of the givers' quests creates the document stash and picks squads and smart terrains: the host's world, and a peer's own run only meets the refusal of its spawn
+@[zhopa2_npc_quests]
+actor_on_update = actor_on_update
+actor_on_first_update = actor_on_first_update
+
+@[zhopa2_loot]
+npc_on_death_callback = on_npc_death
+
+@[zhopa2_revenge]
+npc_on_death_callback = on_npc_death_callback
+
+@[zhopa2_service_recruitment]
+npc_on_death_callback = npc_gone

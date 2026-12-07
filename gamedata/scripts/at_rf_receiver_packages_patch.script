@@ -1,0 +1,140 @@
+-- RF packages: one host search, local receivers and host-owned pickup/unpacking. Also the targets that tasks set on the host's receiver.
+
+local OLD_add_target = item_radio.add_target
+local OLD_clear_target = item_radio.clear_target
+local OLD_use_package_random = itms_manager.use_package_random
+local OLD_cancel = TB_RF_Receiver_Packages and TB_RF_Receiver_Packages.package_cancel
+local opening = {}
+local last_values -- the STATE values of the last broadcast, compared one by one so that an unchanged state is not even serialized
+local STATE = { "tb_target_item", "tb_package_active", "tb_package_in_level", "tb_freq",
+    "tb_reminder", "tb_sender_icon", "tb_target_lvid", "tb_target_gvid" }
+
+local function state_changed()
+    local changed = last_values == nil
+    last_values = last_values or {}
+    for index, key in ipairs(STATE) do
+        local value = TB_RF_Receiver_Packages[key]
+        if last_values[index] ~= value then
+            last_values[index] = value
+            changed = true
+        end
+    end
+    return changed
+end
+
+local function publish(actor)
+    if not actor and not state_changed() then return end
+    local state = {}
+    for _, key in ipairs(STATE) do state[key] = TB_RF_Receiver_Packages[key] end
+    local encoded = ISerialize(state)
+    if actor then return IRpcToActor(actor, "at_rf_receiver_packages_patch", "OnState", encoded) end
+    OnICustomScriptAction("at_rf_receiver_packages_patch", "OnState", encoded, false, 0)
+end
+
+function RequestState()
+    if not IIsHost() then return end
+    publish(CoopManager:RpcSender())
+end
+
+function OnState(state)
+    if IIsHost() then return end
+    local provider = TB_RF_Receiver_Packages
+    local previous = provider.tb_target_item
+    if previous and previous ~= 0 and previous ~= state.tb_target_item then item_radio.clear_target(previous) end
+    for _, key in ipairs(STATE) do provider[key] = state[key] end
+    if provider.tb_package_active and provider.tb_target_item and provider.tb_target_item ~= 0 then
+        item_radio.add_target(provider.tb_target_item, provider.tb_freq, 150, item_radio.get_signal_sound("tb_beep"))
+        if previous ~= provider.tb_target_item then provider.remindaboutpackage() end
+    end
+end
+
+function OnOpenPackage(data)
+    if not IIsHost() then return end
+    local package = level.object_by_id(data.id)
+    -- The provider releases the package on a delayed animation callback. A
+    -- second request during that interval must not schedule another reward.
+    if not package or opening[data.id] then return end
+    opening[data.id] = true
+    IRunAs(CoopManager:RpcSender(), nil, OLD_use_package_random, package)
+end
+
+function OnCancel(data)
+    if not IIsHost() then return end
+    local pda = level.object_by_id(data.id)
+    if not pda or data.target ~= TB_RF_Receiver_Packages.tb_target_item then return end
+    IRunAs(CoopManager:RpcSender(), nil, OLD_cancel, pda)
+    publish()
+end
+
+local function use_package_random(package)
+    local data = { id = package:id() }
+    if IIsHost() then return OnOpenPackage(data) end
+    OnICustomScriptAction("at_rf_receiver_packages_patch", "OnOpenPackage", ISerialize(data), true, 0)
+end
+
+-- a task runs on the host (as whichever player it checks), so the target it sets exists only in the host's receiver:
+-- every player's receiver is told, or theirs never beeps for it. The packages announce their own.
+function OnAddTarget(data)
+    item_radio.add_target(data.id, data.freq, data.dist, data.snd)
+end
+
+function OnClearTarget(data)
+    item_radio.clear_target(data.id)
+end
+
+local function add_target(id, freq, dist, snd)
+    if debug.getinfo(2, "S").source:find("TB_RF_Receiver_Packages", 1, true) then
+        -- the receiver gives a package its beep by the name of the caller (tb_radio_thing), which our wrappers hide: the peers are told this sound
+        snd = item_radio.get_signal_sound("tb_beep")
+    else
+        freq, dist = freq or item_radio.get_random_freq(), dist or 200
+        OnICustomScriptAction("at_rf_receiver_packages_patch", "OnAddTarget", ISerialize({ id = id, freq = freq, dist = dist, snd = snd }), false, 0)
+    end
+    return OLD_add_target(id, freq, dist, snd)
+end
+
+local function clear_target(id)
+    if id and not debug.getinfo(2, "S").source:find("TB_RF_Receiver_Packages", 1, true) then
+        OnICustomScriptAction("at_rf_receiver_packages_patch", "OnClearTarget", ISerialize({ id = id }), false, 0)
+    end
+    return OLD_clear_target(id)
+end
+
+-- the provider reacts only to its target and to its package items: any other pickup is none of its business
+local function player_item_take(owner, item)
+    if item:id() ~= TB_RF_Receiver_Packages.tb_target_item and not item:section():find("quest_tb_package_", 1, true) then return end
+    IRunAs(owner, nil, TB_RF_Receiver_Packages.actor_on_item_take, item)
+end
+
+function Patch()
+    if IIsHost() then
+        item_radio.add_target, item_radio.clear_target = add_target, clear_target
+    end
+    if not TB_RF_Receiver_Packages then return end
+    itms_manager.use_package_random = use_package_random
+    local provider = TB_RF_Receiver_Packages
+    provider.package_cancel = function(pda)
+        local data = { id = pda:id(), target = provider.tb_target_item }
+        if IIsHost() then return OnCancel(data) end
+        OnICustomScriptAction("at_rf_receiver_packages_patch", "OnCancel", ISerialize(data), true, 0)
+    end
+    if IIsHost() then
+        for _, name in ipairs({ "tb_radio_thing", "failsafepackagespawn", "actor_on_item_take" }) do
+            local original = provider[name]
+            provider[name] = function(...)
+                local result = original(...)
+                publish()
+                return result
+            end
+            if name == "actor_on_item_take" then
+                UnregisterScriptCallback(name, original)
+                RegisterScriptCallback(name, provider[name])
+            end
+        end
+        RegisterScriptCallback("coop_actor_on_item_take", player_item_take)
+        RegisterScriptCallback("server_entity_on_unregister", function(server) opening[server.id] = nil end)
+        return
+    end
+    provider.spawn_some_badguys = NOP
+    RegisterScriptCallback("coop_alife_ready", function() OnICustomScriptAction("at_rf_receiver_packages_patch", "RequestState", "", true, 0) end)
+end

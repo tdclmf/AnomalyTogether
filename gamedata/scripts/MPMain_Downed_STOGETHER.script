@@ -1,0 +1,428 @@
+-- Downed: the engine owns downed, revive and the death sequence; Lua adds relocation, psy recovery, the Body Health System limbs and the Ironman budget.
+-- Downed is our own system, not a vanilla one: it may name a mod behind an `if mod` check.
+
+local PSY_FLOOR = 0.001
+local LETHAL_LIMBS = { "head", "torso" } -- the Body Health System kills at once while one of them is empty
+local LIMB_FLOOR = 2
+local FLOOR_OFFSET = 0.2 -- above the snapped floor
+local FLOOR_FALLBACK = 1.0 -- when the spot is off the AI mesh
+local BASE_OFFSET = 1 -- metres from a base, along the view
+local FIRE_OFFSET = 3 -- a lit campfire is a burn anomaly of 1.3 m: a revived player must stand outside it
+local FIRE_RADIUS = 1.5
+local ENEMY_RADIUS = 50 -- hostile stalkers or mutants this close make a spot a bad place to get up
+
+local respawned = false
+local pending_item
+local charged -- host: this attempt's Ironman life is paid until a save is loaded
+local ALL_DOWN = 1 -- eCoopDeathCauseAllDown (coop_downed.h)
+-- the provider's own spelling; read in Patch: naming the provider while this file loads would load it in the middle of the options menu setup
+local OLD_recieved_damage
+
+-- a mode that takes every death over (no native death, no party reload) sets this; coop_player_dying tells it who
+takes_deaths = false
+
+-- a revived player is up, not healed: the psy death scene ends here
+local function recover()
+    local psy = arszi_psy.psy_table
+    if psy.psy_death_scene then
+        psy.psy_death_scene = nil
+        psy.current_stage = -1
+        arszi_psy.remove_all_psy_ppe_effects()
+        level.enable_input()
+    end
+end
+
+-- RELOCATION AFTER A TIMED AUTO-REVIVE
+
+-- living stalkers and mutants of this level hostile to the community, from the squads' ALife records, so a spot far away is checked too
+local function hostile_positions(community)
+    local foes = {}
+    local me = alife_object(db.actor:id())
+    for id in pairs(SIMBOARD.squads) do
+        local squad = alife_object(id)
+        if squad and simulation_objects.is_on_the_same_level(me, squad)
+            and (is_squad_monster[squad.player_id] or game_relations.is_factions_enemies(squad.player_id, community)) then
+            for member in squad:squad_members() do
+                local npc = alife_object(member.id)
+                if npc and npc:alive() then foes[#foes + 1] = npc.position end
+            end
+        end
+    end
+    return foes
+end
+
+-- a base of the player's community on this level or a lit campfire: the one with the fewest hostile stalkers and mutants within ENEMY_RADIUS, the nearest of those
+local function safest_spot(position)
+    local spots, fires = {}, {}
+    local community = gameplay_disguise.get_default_comm()
+    for _, smart in pairs(SIMBOARD.smarts_by_names) do
+        if smart.is_on_actor_level and smart.props.base > 0
+            and (smart.props[community] > 0 or smart.props.all > 0) then
+            for _, faction in pairs(game_relations.factions_table) do
+                if relation_registry.community_relation(faction, community) + relation_registry.community_goodwill(faction, db.actor:id()) >= 0 then
+                    spots[#spots + 1] = smart.position
+                    break
+                end
+            end
+        end
+    end
+    for _, binder in pairs(bind_campfire.campfires_all) do
+        if binder.object and binder.campfire and binder.campfire:is_on() then
+            local fire = binder.object:position()
+            fires[#fires + 1] = fire
+            spots[#spots + 1] = fire
+        end
+    end
+    local foes = hostile_positions(community)
+    local best, best_foes, best_distance = nil, math.huge, math.huge
+    for _, spot in ipairs(spots) do
+        local count = 0
+        for _, foe in ipairs(foes) do
+            if foe:distance_to(spot) <= ENEMY_RADIUS then count = count + 1 end
+        end
+        local distance = spot:distance_to(position)
+        if count < best_foes or (count == best_foes and distance < best_distance) then
+            best, best_foes, best_distance = spot, count, distance
+        end
+    end
+    -- a base with a lit campfire in it is as dangerous as the campfire itself
+    local offset = BASE_OFFSET
+    for _, fire in ipairs(fires) do
+        if best and fire:distance_to(best) < FIRE_OFFSET + FIRE_RADIUS then
+            offset = FIRE_OFFSET
+            break
+        end
+    end
+    return best, offset
+end
+
+local function ironman_run()
+    local run = alife_storage_manager.get_state().ironman
+    return run and run.uuid and run.death_count and run.death_limit and run
+end
+
+-- a life buys one reload: the run is over with the failure that found none left
+local function run_over(run)
+    return run.death_count > run.death_limit
+end
+
+-- Ironman owns the outcome of a death, so the options page does not offer the choice while a run is on
+function outcome_owned_by_mode()
+    return ironman_run() ~= nil
+end
+
+function OnRespawnSelf()
+    recover()
+    local arena = MPMain_Arena_STOGETHER.fallen_exit()
+    if arena then
+        return db.actor:set_actor_position(arena)
+    end
+    local spot, offset = safest_spot(db.actor:position())
+    if not spot then
+        return
+    end
+    -- a few metres along the camera's heading (the level part of it: looking up or down must not bring the player onto the spot), on the floor of the AI mesh
+    local cam = device().cam_dir
+    local direction = vector():set(cam.x, 0, cam.z):normalize()
+    local position = vector():set(spot.x + direction.x * offset, spot.y + FLOOR_FALLBACK, spot.z + direction.z * offset)
+    local vertex = level.vertex_id(position)
+    if vertex < 4294967295 then
+        position.y = level.vertex_position(vertex).y + FLOOR_OFFSET
+    end
+    db.actor:set_actor_position(position)
+end
+
+-- NOTICES
+
+function OnShowReviveNoSupply()
+    actor_menu.set_msg(1, game.translate_string("st_at_revive_no_medkit"), 4)
+end
+
+-- REVIVE MEDKIT: one use, spent on the machine of the player who pays and eaten by the one who got up
+
+local function own_item(id)
+    local item = level.object_by_id(id)
+    return item and item:parent() and item:parent():id() == db.actor:id() and item
+end
+
+-- the engine takes the order to eat only from a player who is up, and this machine may hear of the revive after the order
+local function eat_pending()
+    if not pending_item or CoopManager:is_downed(db.actor:id()) then return end
+    local item = own_item(pending_item)
+    if item then
+        pending_item = nil
+        db.actor:eat(item)
+    end
+end
+
+-- the engine says what may revive; between several the player's own setting decides, then the one with fewer uses left
+local function pick_medkit()
+    local expensive = ui_options.get("anomaly_together/at_game/revive_medkit_order") == "expensive"
+    local best, best_cost, best_uses
+    local function consider(_, item)
+        if not CoopManager:is_revive_item(item:id()) then return end
+        local cost, uses = ini_sys:r_float_ex(item:section(), "cost") or 0, item:get_remaining_uses()
+        if expensive then cost = -cost end
+        if not best or cost < best_cost or cost == best_cost and uses < best_uses then
+            best, best_cost, best_uses = item, cost, uses
+        end
+    end
+    db.actor:iterate_inventory(consider, db.actor)
+    return best
+end
+
+-- paying for a teammate: the use leaves this pack only once the teammate has the dose, so a player who drops out costs nothing
+function OnSpendReviveItem(data)
+    local item = pick_medkit()
+    if not item then return end -- used up since the host looked
+    if data.target == db.actor:id() then
+        pending_item = item:id()
+        return eat_pending()
+    end
+    local dose = { target = data.target, item = item:id() }
+    if IIsHost() then
+        OnReviveDose(dose)
+    else
+        OnICustomScriptAction("MPMain_Downed_STOGETHER", "OnReviveDose", ISerialize(dose), true, 0)
+    end
+end
+
+function OnReviveDose(data)
+    if not IIsHost() then return end
+    local target, item = CoopManager:Players()[data.target], level.object_by_id(data.item)
+    if target and item then
+        IRpcToActor(target, "MPMain_Downed_STOGETHER", "OnTakeReviveDose",
+            ISerialize({ payer = CoopManager:RpcSender():id(), item = data.item, section = item:section(), condition = item:condition() }))
+    end
+end
+
+-- the use another player pays, as an item of this player's own with that one use
+function OnTakeReviveDose(data)
+    local id = MPMain_Items_STOGETHER.create_single_use(data.section, data.condition)
+    if not id then return end
+    pending_item = id
+    eat_pending()
+    local taken = { payer = data.payer, item = data.item }
+    if IIsHost() then
+        OnReviveDoseTaken(taken)
+    else
+        OnICustomScriptAction("MPMain_Downed_STOGETHER", "OnReviveDoseTaken", ISerialize(taken), true, 0)
+    end
+end
+
+function OnReviveDoseTaken(data)
+    if not IIsHost() then return end
+    local payer = CoopManager:Players()[data.payer]
+    if payer then
+        IRpcToActor(payer, "MPMain_Downed_STOGETHER", "OnPayReviveDose", ISerialize({ item = data.item }))
+    end
+end
+
+function OnPayReviveDose(data)
+    -- the chosen one may have left the pack while the dose travelled: another pays
+    local item = own_item(data.item) or pick_medkit()
+    if not item then return end
+    local section = item:section()
+    utils_item.discharge(item)
+    db.actor:give_game_news(game.translate_string("st_at_revive_title"),
+        string.format(game.translate_string("st_at_revive_item_lost"), ui_item.get_sec_name(section)),
+        "ui_inGame2_Predmet_otdan", 0, 3000)
+end
+
+-- ENGINE
+
+function on_revive_no_supply(reviver_id)
+    if not IIsHost() then return end
+    local reviver = CoopManager:Players()[reviver_id]
+    if reviver then
+        IRpcToActor(reviver, "MPMain_Downed_STOGETHER", "OnShowReviveNoSupply")
+    end
+end
+
+function on_revive_item_used(owner_id, target_id)
+    if not IIsHost() then return end
+    local owner = CoopManager:Players()[owner_id]
+    if owner then
+        IRpcToActor(owner, "MPMain_Downed_STOGETHER", "OnSpendReviveItem", ISerialize({ target = target_id }))
+    end
+end
+
+-- A player who died downed is gone for the world: every NPC drops what it knows of them (a disabled memory entry feeds no enemy list),
+-- and takes them up again only on a fresh sighting, sound or hit, which switches the entry back on.
+local function forget_player(player)
+    for _, st in pairs(db.storage) do
+        local npc = st.object
+        if npc and (IsStalker(npc) or IsMonster(npc)) and not IsPlayer(npc:id()) and npc:alive() then
+            npc:enable_memory_object(player, false)
+        end
+    end
+end
+
+function on_auto_revive(actor_id, relocate)
+    if not IIsHost() then return end
+    local player = CoopManager:Players()[actor_id]
+    if player then forget_player(player) end
+    if player and relocate then
+        IRpcToActor(player, "MPMain_Downed_STOGETHER", "OnRespawnSelf")
+    end
+end
+
+function allow_party_death_sequence()
+    return IIsHost() and not takes_deaths
+end
+
+function take_death(actor_id)
+    if not takes_deaths then return false end
+    SendScriptCallback("coop_player_dying", actor_id)
+    return true
+end
+
+-- with an Ironman run the timer must end in the native death, which is charged below
+function allow_auto_revive()
+    return IIsHost() and ironman_run() == nil and not takes_deaths
+end
+
+-- the new content is written beside the save and put in its place only once complete, so a failed write leaves the save whole
+-- (the engine moves it: scripts have no os.rename or os.remove)
+local function replace_save(path, name, content)
+    local temp = io.open(path .. ".tmp", "wb")
+    if not temp then return false end
+    local written = temp:write(content) ~= nil
+    return CoopManager:replace_save_data(name, temp:close() == true and written)
+end
+
+-- one failure of the party costs one life, whoever and however many fell before the reload: the live run counts it and every save
+-- of the run is told the live count (a save older than a Second Wind life keeps no count of its own); the saves of a run that is over go
+local function charge_life()
+    local run = ironman_run()
+    if not run or charged then return end
+    charged = true
+    run.death_count = run.death_count + 1
+    MPMain_Progression_STOGETHER.SyncIronman()
+    local fs = getFS()
+    local folder = fs:update_path("$game_saves$", "")
+    local list = fs:file_list_open_ex("$game_saves$", bit_or(FS.FS_ListFiles, FS.FS_RootOnly), "*.scoc")
+    for index = 0, list:Size() - 1 do
+        local name = list:GetAt(index):NameFull():sub(1, -6)
+        local path = folder .. name .. ".scoc"
+        local file = io.open(path, "rb")
+        local decoded = file and alife_storage_manager.decode(file:read("*all"))
+        if file then file:close() end
+        local saved = decoded and decoded.ironman
+        if saved and saved.uuid == run.uuid then
+            if run_over(run) then
+                ui_load_dialog.delete_save_game(name)
+            else
+                saved.death_count, saved.granted_lives, saved.sleep_hrs = run.death_count, run.granted_lives, run.sleep_hrs
+                saved.invictus_failed, saved.invictus = run.invictus_failed, run.invictus
+                if not replace_save(path, name, marshal.encode(decoded)) then printf("! [ironman] could not update the death count of %s", name) end
+            end
+        end
+    end
+end
+
+-- once per native final death, whoever died (a player who was raised in time did not die)
+function on_final_death(actor_id)
+    if not IIsHost() then return end
+    SendScriptCallback("coop_player_died", actor_id)
+    charge_life()
+end
+
+-- a player who leaves downed or dead fails an Ironman party: true makes the engine run the countdown without them
+function on_fallen_player_left()
+    if not ironman_run() or takes_deaths then return false end
+    charge_life()
+    return true
+end
+
+-- reload the last save, or send the party to the menu once the shared Ironman run is over
+function on_party_death_sequence_expired(actor_id, cause)
+    if not IIsHost() then return 1 end
+    -- the whole party down ends in the reload before anyone dies
+    if cause == ALL_DOWN then charge_life() end
+    local run = ironman_run()
+    if run and run_over(run) then
+        return 2
+    end
+    -- a reload would drop the peers before they could be told, so a broken Invictus run ends here
+    return MPMain_Progression_STOGETHER.end_on_breach() and 1 or 0
+end
+
+-- PROVIDER RECOVERY (local player)
+
+-- an empty psy bar kills at once, so neither a revived player nor a new one may have it
+local function refill_psy()
+    if arszi_psy.get_psy_health() <= PSY_FLOOR and not arszi_psy.is_actor_zombied() then
+        arszi_psy.set_psy_health(1)
+    end
+end
+
+-- A knocked-out head or torso would down the revived player again, and the provider sends lethal damage as long as one is empty:
+-- what is still on its way to the host at the revive drops him. Both are kept up from the fall on. The health given is permanent:
+-- the provider drains its temporary part (timedhp) out of the same bar.
+local function lift_limbs()
+    if not zzz_player_injuries then return end
+    local health, timed = zzz_player_injuries.health, zzz_player_injuries.timedhp
+    for _, limb in ipairs(LETHAL_LIMBS) do
+        if health[limb] - timed[limb] < LIMB_FLOOR then
+            health[limb] = math.max(health[limb], LIMB_FLOOR)
+            timed[limb] = health[limb] - LIMB_FLOOR
+            save_var(db.actor, "health." .. limb, health[limb])
+            save_var(db.actor, "timedhp." .. limb, timed[limb])
+        end
+    end
+end
+
+-- a hit taken while down is lifted before the provider's next update can see the empty limb
+local function recieved_damage(amount, bone_id)
+    OLD_recieved_damage(amount, bone_id)
+    if CoopManager:is_downed(AC_ID) then lift_limbs() end
+end
+
+local function coop_player_revived(id)
+    if id ~= AC_ID then return end
+    refill_psy()
+    lift_limbs()
+    recover()
+    eat_pending()
+end
+
+-- the quick grenade throw (G) is a chain of delayed steps with the movement keys locked; a step that falls due after the fall would throw from the ground
+local function coop_player_downed(id)
+    if id ~= AC_ID then return end
+    lift_limbs()
+    RemoveTimeEvent(0, "switch_to_throw")
+    game.only_allow_movekeys(false)
+    game.set_actor_allow_ladder(true)
+end
+
+-- Scripts restart on every join, so an actor that follows a destroyed one in the same run is a respawn: its psy bar is not the dead one's.
+-- A join keeps the psy health it had.
+local function actor_on_net_destroy()
+    pending_item = nil
+    charged = nil
+    respawned = true
+end
+
+local function actor_on_first_update()
+    if respawned then refill_psy() end
+end
+
+-- the engine already applies snd_volume_eff; after the death fade the factors go back to 1, not to the setting
+local function reset_sound_factors()
+    level.set_snd_volume(1)
+    level.set_music_volume(1)
+end
+
+function Patch()
+    OLD_recieved_damage = zzz_player_injuries and zzz_player_injuries.recieved_damage
+    if OLD_recieved_damage then zzz_player_injuries.recieved_damage = recieved_damage end
+    RegisterScriptCallback("coop_player_revived", coop_player_revived)
+    RegisterScriptCallback("coop_player_downed", coop_player_downed)
+    RegisterScriptCallback("actor_on_first_update", actor_on_first_update)
+    RegisterScriptCallback("actor_on_item_take", eat_pending)
+    RegisterScriptCallback("actor_on_net_destroy", actor_on_net_destroy)
+    -- charge_life is the only charge; the provider's own hook would charge the host's death a second time.
+    UnregisterScriptCallback("actor_on_before_death", gamemode_ironman.actor_on_before_death)
+    true_first_person_death.reset = reset_sound_factors
+end

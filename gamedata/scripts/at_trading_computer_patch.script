@@ -1,0 +1,21 @@
+-- Trading computer: the list must not read a trader as hostile (every machine); a peer's trade is prepared by the host, never by this machine's copy of the trader.
+
+-- _g.character_community answers "monster" for a trader, so the computer would drop it as hostile
+local function trader_community(obj)
+    return IsTrader(obj) and obj:character_community() or character_community(obj)
+end
+
+local function open_trade_by_id(trader_id)
+    if hide_hud_inventory() then
+        OnICustomScriptAction("MPMain_Eco_STOGETHER", "OnRequestTrade", ISerialize({ id = tonumber(trader_id), open = true }), true, 0)
+    end
+end
+
+function Patch()
+    if not bind_trading_computer then return end
+    -- list: on every machine
+    bind_trading_computer.character_community = trader_community
+    if IIsHost() then return end
+    -- trade: the host prepares it
+    bind_trading_computer.open_trade_by_id = open_trade_by_id
+end

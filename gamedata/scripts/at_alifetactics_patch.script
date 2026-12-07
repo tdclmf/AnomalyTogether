@@ -1,0 +1,75 @@
+-- AlifeTactics: its combat AI runs on the host and knows one player; here every player is a target and a noise source.
+
+local OLD_hear = at_sound and at_sound._on_hear
+local OLD_iterate = at_sound and at_sound._iterate_movement
+local OLD_run_record = at_core and at_core._run_record
+local OLD_vulnerable = at_core and at_core.is_enemy_vulnerable
+local OLD_seize = at_maneuvers and at_maneuvers._try_seize
+
+-- HOST
+
+-- the mod works only on the stalkers near "the actor" (its gate); a stalker's actor is the player nearest to it
+local function run_record(npc, state, now, _actor_pos)
+    OLD_run_record(npc, state, now, CoopManager:nearest_player_obj(npc:position()):position())
+end
+
+-- as the player who made the sound: the mod asks the stalker's relation to him and reads his position
+local function on_hear(npc, who_id, s_type, dist_sqr, power, pos)
+    if not IsStalker(npc) then return end -- the mod answers stalkers only
+    IRunAsPlayer(IsPlayer(who_id) and level.object_by_id(who_id) or nil, OLD_hear, npc, who_id, s_type, dist_sqr, power, pos)
+end
+
+-- "is the actor sprinting or climbing": xlibs reads this machine's player, so read the one the call runs as
+local function is_actor_sprinting()
+    return bit.band(CoopManager:moving_state(AC_ID), actor_move_states.mcSprint) ~= 0
+end
+
+local function is_actor_climbing()
+    return bit.band(CoopManager:moving_state(AC_ID), actor_move_states.mcClimb) ~= 0
+end
+
+local function is_enemy_vulnerable(enemy, asker)
+    return IRunAsPlayer(enemy, OLD_vulnerable, enemy, asker)
+end
+
+-- a maneuver "against the actor" holds the host's id (the mod's captured 0): make it the player the stalker fights
+local function try_seize(npc, state, maneuver, dest, tg)
+    if not OLD_seize(npc, state, maneuver, dest, tg) then return false end
+    if state.enemy_id == 0 and IsPlayer(state.best_enemy_id) then state.enemy_id = state.best_enemy_id end
+    return true
+end
+
+function OnStep(data)
+    if not IIsHost() or not at_sound then return end
+    if at_sound._step_radius > 0 then OLD_iterate(time_global()) end -- the host's own step still waiting for the tick
+    at_sound._step_radius, at_sound._step_strength, at_sound._step_at = data.radius, data.strength, time_global()
+    IRunAs(CoopManager:RpcSender(), nil, OLD_iterate, time_global())
+end
+
+-- PEER
+
+-- the footsteps and landings of this machine's player: the stalkers that hear them are the host's
+local function send_steps(tg)
+    if at_sound._step_radius <= 0 then return end
+    if (tg - at_sound._step_at) > at_sound.STEP_FRESH_MS then
+        at_sound._step_radius = 0
+        return
+    end
+    OnICustomScriptAction("at_alifetactics_patch", "OnStep", ISerialize({ radius = at_sound._step_radius, strength = at_sound._step_strength }), true, 0)
+    at_sound._step_radius, at_sound._step_strength = 0, "faint"
+end
+
+function Patch()
+    if not (at_sound and at_core and at_maneuvers and xcombat) then return end
+    if not IIsHost() then
+        at_sound._iterate_movement = send_steps
+        return
+    end
+    at_core._run_record = run_record
+    at_core.is_enemy_vulnerable = is_enemy_vulnerable
+    at_maneuvers._try_seize = try_seize
+    xcombat.is_actor_sprinting = is_actor_sprinting
+    xcombat.is_actor_climbing = is_actor_climbing
+    UnregisterScriptCallback("npc_on_hear_callback", OLD_hear)
+    RegisterScriptCallback("npc_on_hear_callback", on_hear)
+end

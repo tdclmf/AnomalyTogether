@@ -1,0 +1,53 @@
+<string_table>
+
+	<string id="st_coop_sleep_blocked">
+		<text>Nobody sleeps yet:</text>
+	</string>
+	<string id="st_coop_sleep_waiting">
+		<text>Waiting for every player to reach a safe place and agree to sleep.</text>
+	</string>
+	<string id="st_coop_sleep_busy">
+		<text>Another player has already asked the party to sleep.</text>
+	</string>
+	<string id="st_coop_sleep_no_shelter">
+		<text>is outside a safe shelter</text>
+	</string>
+	<string id="st_coop_sleep_bleeding">
+		<text>is bleeding</text>
+	</string>
+	<string id="st_coop_sleep_irradiated">
+		<text>is irradiated</text>
+	</string>
+	<string id="st_coop_sleep_bleeding_irradiated">
+		<text>is bleeding and irradiated</text>
+	</string>
+	<string id="st_coop_sleep_downed">
+		<text>is down</text>
+	</string>
+	<string id="st_coop_sleep_dead">
+		<text>is dead</text>
+	</string>
+	<string id="st_coop_sleep_asleep">
+		<text>is already asleep</text>
+	</string>
+	<string id="st_coop_sleep_silent">
+		<text>did not answer</text>
+	</string>
+
+	<string id="st_coop_sleep_consent">
+		<text>Sleep with the party? Sleep starts after every player reaches a safe shelter and agrees. Leaving the shelter returns you to waiting.</text>
+	</string>
+	<string id="st_coop_sleep_declined">
+		<text>declined to sleep</text>
+	</string>
+
+	<string id="st_coop_sleep_waiting_safe">
+		<text>Sleep requested. Waiting until you reach a safe shelter. The request remains active while you are outside a safe area.</text>
+	</string>
+
+	<string id="st_coop_sleep_waiting_consent">
+		<text>You are in a safe place. Waiting for the other players to agree and reach a shelter.</text>
+	</string>
+
+
+</string_table>

@@ -1,0 +1,21 @@
+-- Items Model Drop After Usage: the dropped props are server objects on the ground, which a peer cannot create, so the host creates them at the player.
+
+function OnDropRequest(t)
+    if not IIsHost() then return end
+    IRunAs(CoopManager:RpcSender(), nil, model_dropper_mcm.spawn_object, t.item, t.alted)
+end
+
+function Patch()
+    if not model_dropper_mcm then return end
+    if IIsHost() then
+        -- the provider throws the prop behind the camera it reads from device(); the thrower's camera is not the host's
+        model_dropper_mcm.device = function()
+            return { cam_dir = CoopManager:camera_dir(db.actor:id()) }
+        end
+        return
+    end
+    model_dropper_mcm.spawn_object = function(item_sec, alted)
+        OnICustomScriptAction("at_model_dropper_patch", "OnDropRequest", ISerialize({ item = item_sec, alted = alted }), true, 0)
+        return true
+    end
+end

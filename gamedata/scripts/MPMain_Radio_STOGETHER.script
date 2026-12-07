@@ -1,0 +1,201 @@
+-- MPMain_Radio_STOGETHER: every radio plays what its owner's machine plays, at the same place in the track; the PDA radio's channels, the world radios (ph_sound) and the radios other files announce through here.
+
+local OLD_world_update = ph_sound.snd_source.update
+
+local streams = {} -- key -> { file, off, at, vol, obj, from }: what a radio plays, as the host knows it (peer: as told); from is the player whose machine plays it, 0 for the host
+local sent = {} -- key -> { file, vol, seen }: what this machine last said about a radio of its own
+local players = {} -- key -> this machine's copy of a stream that plays at an object
+local missing = {} -- key -> the file of that stream this machine does not have
+local found = {} -- peer: channel and file -> the PDA radio's own sound object for that file, and the table that tells which of them it picks
+local CHANNEL_KEYS = setmetatable({}, { __index = function(keys, i) keys[i] = "ch" .. i; return keys[i] end }) -- "ch1", "ch2"..., built once
+
+-- What a player hears of a radio is decided by the first letter of its key. A kind is { loudness = function(stream, distance) -> factor,
+-- in_head = true to play it in the listener's head instead of at the radio, range = distance past which it is not played }.
+loudness_by_kind = {
+    w = { loudness = function() return ui_options.get("sound/radio/zone") and 1 or 0 end },
+}
+
+local default_kind = { loudness = function() return 1 end }
+
+-- SAY
+
+local function publish(data, from)
+    data.from = from
+    CoopManager:rpc_all("MPMain_Radio_STOGETHER", "OnStream", ISerialize(data))
+end
+
+-- sound: the radio's playing sound_object, nil when it is silent; obj: the object it sounds at, for those that have one.
+-- Said again when the file or the volume changes or the same file starts over.
+function Announce(key, sound, vol, obj)
+    local file, off = "", 0
+    if sound then file, off = sound:name(), sound:play_time() end
+    local last = sent[key]
+    if last and last.file == file and math.abs((last.vol or 0) - (vol or 0)) < 0.01 and off + 300 >= last.seen then
+        last.seen = off
+        return
+    end
+    if not last and file == "" then return end
+    sent[key] = { file = file, vol = vol, seen = off }
+    local data = { key = key, file = file, off = off, vol = vol, obj = obj }
+    if IIsHost() then
+        publish(data, 0)
+    else
+        OnICustomScriptAction("MPMain_Radio_STOGETHER", "OnPeerStream", ISerialize(data), true, 0)
+    end
+end
+
+-- HOST
+
+function OnPeerStream(data)
+    if not IIsHost() then return end
+    publish(data, CoopManager:RpcSender():id())
+end
+
+-- a peer asks once its player is in the level (a join or a level change wipes what it knew); the host does not say a radio again while it plays on
+function OnRequestStreams()
+    local list = {}
+    for key, stream in pairs(streams) do
+        list[#list + 1] = { key = key, file = stream.file, off = stream.off + time_global() - stream.at, vol = stream.vol, obj = stream.obj, from = stream.from }
+    end
+    IRpcToActor(CoopManager:RpcSender(), "MPMain_Radio_STOGETHER", "OnStreams", ISerialize(list))
+end
+
+local function coop_player_left(id)
+    for key, stream in pairs(streams) do
+        if stream.from == id then
+            publish({ key = key, file = "", off = 0 }, id)
+            streams[key] = nil
+        end
+    end
+end
+
+local function pda_host()
+    local tab = ui_pda_radio_tab
+    for i = 1, #tab.radio_ch do
+        local track, session = tab.radio_ch[i][tab.radio_now[i]], tab.radio_session[i][tab.radio_session_now[i]]
+        Announce(CHANNEL_KEYS[i], session:playing() and session or track:playing() and track or nil)
+    end
+end
+
+-- PEER
+
+local function request_streams()
+    OnICustomScriptAction("MPMain_Radio_STOGETHER", "OnRequestStreams", "", true, 0)
+end
+
+function OnStream(data)
+    streams[data.key] = { file = data.file, off = data.off, at = time_global(), vol = data.vol, obj = data.obj, from = data.from }
+    if players[data.key] then
+        players[data.key]:stop()
+        players[data.key] = nil
+    end
+end
+
+function OnStreams(list)
+    for _, data in ipairs(list) do
+        OnStream(data)
+    end
+end
+
+local function lookup(i, file)
+    local tab = ui_pda_radio_tab
+    local by_file = found[i]
+    if not by_file then
+        by_file = {}
+        found[i] = by_file
+    end
+    if by_file[file] == nil then
+        by_file[file] = false
+        for n, sound in ipairs(tab.radio_ch[i]) do
+            if sound:name() == file then by_file[file] = { sound = sound, now = tab.radio_now, n = n } end
+        end
+        for n, sound in ipairs(tab.radio_session[i]) do
+            if sound:name() == file then by_file[file] = { sound = sound, now = tab.radio_session_now, n = n } end
+        end
+    end
+    return by_file[file]
+end
+
+-- the stock script picks a track whenever its channel is silent; here the channel plays the host's pick instead, from the host's place in it
+local function pda_peer()
+    local tab = ui_pda_radio_tab
+    for i = 1, #tab.radio_ch do
+        local stream = streams[CHANNEL_KEYS[i]]
+        local own = stream and stream.file ~= "" and lookup(i, stream.file)
+        local at = stream and stream.off + time_global() - stream.at
+        -- play_time is 0 until the sound has started to sound; one that began elsewhere in the track is the stock pick that happened to be the host's file
+        local here = own and own.sound:playing() and (own.sound:play_time() == 0 or math.abs(own.sound:play_time() - at) < 1500)
+        if stream and not here then
+            tab.radio_ch[i][tab.radio_now[i]]:stop()
+            tab.radio_session[i][tab.radio_session_now[i]]:stop()
+            if own and at < own.sound:length() - 300 then
+                own.now[i] = own.n
+                own.sound:play_at_pos_time(db.actor, db.actor:position(), at / 1000, sound_object.s2d)
+                own.sound.volume = 0
+            end
+        end
+    end
+end
+
+-- every machine plays a radio that another machine plays
+local function follow()
+    for key, stream in pairs(streams) do
+        if stream.obj and stream.from ~= db.actor:id() then
+            local radio = level.object_by_id(stream.obj)
+            local kind = loudness_by_kind[key:sub(1, 1)] or default_kind
+            local distance = radio and radio:position():distance_to(db.actor:position())
+            local sound = players[key]
+            if not radio or stream.file == "" or (kind.range and distance >= kind.range) then
+                if sound then sound:stop() end
+                players[key] = nil
+            elseif not sound then
+                if missing[key] ~= stream.file then
+                    if getFS():exist("$game_sounds$", stream.file .. ".ogg") then
+                        sound = sound_object(stream.file)
+                        local at = (stream.off + time_global() - stream.at) / 1000
+                        if kind.in_head then
+                            sound:play_at_pos_time(db.actor, db.actor:position(), at, sound_object.s2d)
+                        else
+                            sound:play_at_pos_time(nil, radio:position(), at, sound_object.s3d)
+                        end
+                        players[key] = sound
+                    else
+                        missing[key] = stream.file
+                    end
+                end
+            elseif sound:playing() and not kind.in_head then
+                sound:set_position(radio:position())
+            end
+            sound = players[key]
+            if sound and sound:playing() then
+                sound.volume = (stream.vol or 1) * kind.loudness(stream, distance)
+            end
+        end
+    end
+end
+
+local function actor_on_net_destroy()
+    for _, sound in pairs(players) do
+        sound:stop()
+    end
+    streams, sent, players, missing, found = {}, {}, {}, {}, {}
+end
+
+function Patch()
+    RegisterScriptCallback("actor_on_net_destroy", actor_on_net_destroy)
+    RegisterScriptCallback("actor_on_update", follow)
+    if IIsHost() then
+        ph_sound.snd_source.update = function(self, delta)
+            OLD_world_update(self, delta)
+            local sound = self.played_sound
+            local playing = sound and sound:playing()
+            Announce("w" .. self.object:id(), playing and sound or nil, playing and sound.volume or 0, self.object:id())
+        end
+        RegisterScriptCallback("actor_on_update", throttle(pda_host, 100))
+        RegisterScriptCallback("coop_player_left", coop_player_left)
+        return
+    end
+    ph_sound.snd_source.update = NOP
+    RegisterScriptCallback("actor_on_update", pda_peer)
+    RegisterScriptCallback("actor_on_first_update", request_streams)
+end

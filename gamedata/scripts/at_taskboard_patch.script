@@ -1,0 +1,191 @@
+-- Taskboard of stock GAMMA (mods 293 and 478 without UPD 13): the people and tasks are the host's, so it builds every board, its own too, and gives the tasks.
+
+local OLD_get_sorted_keys = pda_taskboard and pda_taskboard.get_sorted_keys
+local OLD_get_details = pda_taskboard and pda_taskboard.get_details
+local OLD_accept_task = pda_taskboard and pda_taskboard.accept_task
+local OLD_save_var -- taken in Patch(): the core replaces save_var before it
+
+local offers = {} -- the board of this player, as the stock board keeps it, each offer with its title, text and icon
+local rolls = {} -- host: [player id][task id] what the setup of the offer on that player's board wrote into the game
+local captured -- host: the details the board being built collects from the news its tasks write
+local building -- host: a board is built or a task accepted as a player, so the tasks talk to him
+local recording -- host: collects what the setup of the offer being prepared saves for the player
+
+-- the stock board takes the details from the news the tasks write to the player: here the news of a peer's actor is the board's
+local function wrap_actor_methods()
+    UnregisterScriptCallback("actor_on_first_update", wrap_actor_methods)
+    local meta = getmetatable(db.actor)
+    local index = meta.__index
+    meta.__index = function(obj, key)
+        local method = index(obj, key)
+        if not building then return method end
+        if key == "give_talk_message2" then
+            return function(self, title, text, icon, ...)
+                if not (captured and pda_taskboard.get_tasks_details_capture_next()) then return method(self, title, text, icon, ...) end
+                pda_taskboard.set_tasks_details_capture_next(false)
+                captured[#captured + 1] = { task_title = title, task_details = text, task_icon = icon }
+            end
+        elseif key == "is_talking" then
+            return function(self, ...)
+                if self:id() == db.actor:id() and pda_taskboard.get_currently_processed_npc_id() then return true end
+                return method(self, ...)
+            end
+        end
+        return method
+    end
+end
+
+local function recording_save_var(obj, key, value, ...)
+    if recording and obj and obj:id() == db.actor:id() then
+        recording[#recording + 1] = { key, type(value) == "table" and dup_table(value) or value }
+    end
+    return OLD_save_var(obj, key, value, ...)
+end
+
+-- the game keeps one target of a task for everybody and a later board rolls it again: what this roll wrote is kept for the player who takes the offer.
+-- Each offer collects its own news: a task that writes none would shift the details of the offers after it
+local function roll_offer(task)
+    local vars, news = {}, #captured
+    recording = vars
+    z_taskboard_overrides.StartOverride()
+    pda_taskboard.prepare_task(task)
+    z_taskboard_overrides.StopOverride()
+    pda_taskboard.set_tasks_details_capture_next(false)
+    recording = nil
+    task.news = #captured > news and captured[#captured] or nil
+    -- the mutant data task rolls its mutant in the precondition, into its own table
+    local mutant = tasks_recover_mutant_data.M[task.task_id]
+    return { vars = vars, target = axr_task_manager.bounties_by_id[task.task_id], mutant = mutant and dup_table(mutant) }
+end
+
+-- the stock refresh_tasks step by step, into the tables of this board
+local function build_board()
+    local board, rolled = {}, {}
+    rolls[db.actor:id()] = rolled
+    local npc_list = pda_taskboard.get_nearby_npcs()
+    pda_taskboard.trigger_generate_available_tasks(npc_list)
+    local data = pda_taskboard.get_prepared_task_data(npc_list)
+    -- the stock clear_task_that_already_eccepted fails on its own variable named table
+    local task_info = task_manager.get_task_manager().task_info
+    for _, list in pairs(data) do
+        for i = #list, 1, -1 do
+            if task_info[list[i].task_id] then table.remove(list, i) end
+        end
+    end
+    data = pda_taskboard.clear_duplicate_task_id_reversed(data)
+    for _, effect in ipairs(OLD_get_sorted_keys(data)) do
+        for _, task in ipairs(data[effect]) do rolled[task.task_id] = roll_offer(task) end
+    end
+    for effect, list in pairs(data) do
+        board[effect] = {}
+        for _, task in ipairs(list) do
+            local detail = task.news or OLD_get_details(task) or {}
+            board[effect][#board[effect] + 1] = { npc_id = task.npc_id, task_id = task.task_id, has_details = task.has_details,
+                task_description = task.task_description, task_title = detail.task_title, task_details = detail.task_details, task_icon = detail.task_icon }
+        end
+    end
+    return board
+end
+
+-- HOST
+
+local function build_for(player)
+    building, captured = true, {}
+    local board = ISharedText(IRunAs, player, nil, build_board)
+    building, captured = false, nil
+    return board
+end
+
+local function gone(id)
+    local se = alife_object(id)
+    return not (se and se:alive())
+end
+
+local function stash_taken(task_id, stash_id)
+    for id, task in pairs(task_manager.get_task_manager().task_info) do
+        local var = id ~= task_id and task.t and load_var(db.actor, id)
+        if type(var) == "table" and var.target_id == stash_id then return true end
+    end
+end
+
+-- a board gets old: the person it showed may be dead since, its stash given to another task
+local function outdated(task_id, roll)
+    if roll.target and gone(roll.target) then return true end
+    for _, var in ipairs(roll.vars) do
+        local saved = var[1] == task_id and type(var[2]) == "table" and var[2]
+        if saved and saved.stash_type and stash_taken(task_id, saved.target_id) then return true end
+        if saved and saved.target_comm and saved.target_id and gone(saved.target_id) then return true end
+    end
+end
+
+-- as the player: the game gets the target his board showed, then the task
+local function accept_shown(task_id, npc_id)
+    local roll = rolls[db.actor:id()] and rolls[db.actor:id()][task_id]
+    if roll then
+        if outdated(task_id, roll) then return end
+        for _, var in ipairs(roll.vars) do save_var(db.actor, var[1], var[2]) end
+        if roll.target then axr_task_manager.bounties_by_id[task_id] = roll.target end
+        if roll.mutant then tasks_recover_mutant_data.M[task_id] = roll.mutant end
+    end
+    OLD_accept_task(task_id, npc_id)
+end
+
+-- another player may have taken the task or killed the person since the board was built
+local function take(player, task_id, npc_id)
+    local giver = level.object_by_id(npc_id)
+    -- a repeatable task keeps its record after it ends, without .t, until it may be given again
+    local current = task_manager.get_task_manager().task_info[task_id]
+    if not giver or not giver:alive() or current and current.t then return end
+    building = true
+    ISharedText(IRunAs, player, giver, accept_shown, task_id, npc_id)
+    building = false
+end
+
+function RequestBoard()
+    if not IIsHost() then return end
+    local actor = CoopManager:RpcSender()
+    IRpcToActor(actor, "at_taskboard_patch", "OnBoard", ISerialize(build_for(actor)))
+end
+
+function AcceptTask(data)
+    if not IIsHost() then return end
+    take(CoopManager:RpcSender(), data.task, data.npc)
+end
+
+-- PEER
+
+function OnBoard(board)
+    offers = board
+    local ui = ui_pda_taskboard_tab.get_ui()
+    ui.task_list:RemoveAll()
+    ui:DrawCategoryList()
+end
+
+function Patch()
+    if z_taskboard_data or not pda_taskboard or not ui_pda_taskboard_tab or not z_taskboard_overrides then return end
+    RegisterScriptCallback("actor_on_net_destroy", function() offers, rolls = {}, {} end)
+    pda_taskboard.get_data = function() return offers end
+    -- the tab draws its categories from the stock board's own table unless it is given one
+    pda_taskboard.get_sorted_keys = function(data) return OLD_get_sorted_keys(data or offers) end
+    pda_taskboard.get_details = function(task) return task end
+    if IIsHost() then
+        -- a board is built from the zero-delay news of the tasks, which the stock board collects on the next tick: here they run now
+        z_taskboard_overrides.CreateTimeEvent = function(event, action, delay, fn, ...)
+            if building and delay == 0 then return fn(...) end
+            return CreateTimeEvent(event, action, delay, fn, ...)
+        end
+        OLD_save_var, _G.save_var = _G.save_var, recording_save_var
+        RegisterScriptCallback("actor_on_first_update", wrap_actor_methods)
+        RegisterScriptCallback("coop_player_left", function(id) rolls[id] = nil end)
+        pda_taskboard.refresh_tasks = function() offers = build_for(db.actor) end
+        pda_taskboard.accept_task = function(task_id, npc_id) take(db.actor, task_id, npc_id) end
+        return
+    end
+    pda_taskboard.refresh_tasks = function()
+        offers = {}
+        OnICustomScriptAction("at_taskboard_patch", "RequestBoard", "", true, 0)
+    end
+    pda_taskboard.accept_task = function(task_id, npc_id)
+        OnICustomScriptAction("at_taskboard_patch", "AcceptTask", ISerialize({ task = task_id, npc = npc_id }), true, 0)
+    end
+end

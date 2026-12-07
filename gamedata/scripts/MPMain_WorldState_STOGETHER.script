@@ -1,0 +1,82 @@
+-- Packs the host's world roots, shared task variables and task objects into the snapshot a joining peer loads, and applies it.
+
+-- ClientState keeps every other root with its player. These are the world's: the host's save and the world sync carry them.
+local WORLD_DATA = ini_file("coop_world_data.ltx")
+WORLD_ROOTS, WORLD_KEYS = {}, {}
+for name in pairs(utils_data.collect_section(WORLD_DATA, "world_roots", true)) do
+    local root, key = name:match("^([^.]+)%.(.+)$")
+    if root then
+        WORLD_KEYS[root] = WORLD_KEYS[root] or {}
+        WORLD_KEYS[root][key] = true
+    else
+        WORLD_ROOTS[name] = true
+    end
+end
+
+-- roots a mod keys by item id: a player's record keeps only the items that player holds
+ITEM_ROOTS = utils_data.collect_section(WORLD_DATA, "item_roots", true)
+
+function CollectWorldState()
+    local data = alife_storage_manager.get_state()
+    SendScriptCallback("save_state", data)
+    for id, storage in pairs(db.storage) do
+        local state = data.game_object[id]
+        if state and not IsPlayer(id) then
+            state.pstor_all, state.pstor_ctime = storage.pstor or state.pstor_all, storage.pstor_ctime or state.pstor_ctime
+        end
+    end
+    local result = { roots = {}, keys = {}, vars = {}, times = {} }
+    for key in pairs(WORLD_ROOTS) do
+        result.roots[key] = data[key]
+    end
+    for root, keys in pairs(WORLD_KEYS) do
+        result.keys[root] = {}
+        for key in pairs(keys) do
+            result.keys[root][key] = data[root] and data[root][key]
+        end
+    end
+    for key, value in pairs(db.storage[0].pstor or {}) do
+        if MPMain_Tasks_STOGETHER.IsSharedVar(key) then result.vars[key] = value end
+    end
+    for key, value in pairs(db.storage[0].pstor_ctime or {}) do
+        if MPMain_Tasks_STOGETHER.IsSharedVar(key) then result.times[key] = utils_data.CTime_to_table(value) end
+    end
+    return result
+end
+
+-- after the personal record is laid over the world: a personal root must not overwrite the world's keys inside it
+function LoadWorldKeys(world)
+    local data = alife_storage_manager.get_state()
+    for root, declared in pairs(WORLD_KEYS) do
+        -- a key that is nil on the host is missing from the snapshot (ISerialize drops it): it clears here too
+        local keys = world.keys[root] or {}
+        data[root] = data[root] or {}
+        for key in pairs(declared) do
+            data[root][key] = keys[key]
+        end
+    end
+end
+
+function LoadWorldState(world)
+    local data = alife_storage_manager.get_state()
+    for key in pairs(WORLD_ROOTS) do
+        data[key] = world.roots[key]
+    end
+    data.task_info, data.task_objects = nil, nil
+    empty_table(task_manager.get_task_manager().task_info)
+    local storage = db.storage[0] or {}
+    db.storage[0] = storage
+    storage.pstor, storage.pstor_ctime = storage.pstor or {}, storage.pstor_ctime or {}
+    for key in pairs(storage.pstor) do
+        if MPMain_Tasks_STOGETHER.IsSharedVar(key) then storage.pstor[key] = nil end
+    end
+    for key in pairs(storage.pstor_ctime) do
+        if MPMain_Tasks_STOGETHER.IsSharedVar(key) then storage.pstor_ctime[key] = nil end
+    end
+    for key, value in pairs(world.vars) do
+        storage.pstor[key] = value
+    end
+    for key, time in pairs(world.times) do
+        storage.pstor_ctime[key] = utils_data.CTime_from_table(time)
+    end
+end

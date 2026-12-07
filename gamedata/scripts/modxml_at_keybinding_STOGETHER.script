@@ -1,0 +1,12 @@
+-- The Chat and Team chat commands of the Controls page: added to whichever ui_keybinding.xml is active, so a mod's copy of the file cannot drop them.
+
+local function on_xml_read_keybinding(file, xml)
+    if file ~= "ui\\ui_keybinding.xml" then return end
+    local common = xml:query("group[name=kb_grp_common]")[1]
+    xml:insertFromXMLString([[<command id="kb_chat" exe="chat"/>]], common, #common.kids)
+    xml:insertFromXMLString([[<command id="kb_chat_team" exe="chat_team"/>]], common, #common.kids)
+end
+
+function on_xml_read()
+    RegisterScriptCallback("on_xml_read", on_xml_read_keybinding)
+end

@@ -1,0 +1,31 @@
+-- Wearable Devices: the devices run on each player's machine; a peer asks the host for the items it makes or removes, and the host rolls a stash's map module against the modules of whoever opens it.
+
+-- HOST
+
+local function is_module_installed(name)
+    local id = db.actor:id()
+    if id == 0 then return d_promin.is_module_installed(name) end
+    local encoded = se_load_var(id, nil, "at_lua")
+    local record = encoded and marshal.decode(encoded)
+    for _, installed in ipairs(record and record.data.wd_promin_modules or {}) do
+        if installed == name then return true end
+    end
+    return false
+end
+
+-- PEER
+
+-- the hands item is also released after the player dropped it, which is no longer the player's own item
+local function alife_release(item)
+    CoopManager:release(item:id())
+end
+
+function Patch()
+    if not d_promin or not wd_stash or not wd_hands_empty then return end
+    if IIsHost() then
+        wd_stash.d_promin = { is_module_installed = is_module_installed }
+        return
+    end
+    wd_hands_empty.alife_release = alife_release
+    RegisterScriptCallback("coop_alife_ready", wd_level_transitions.on_first_update)
+end

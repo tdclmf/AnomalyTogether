@@ -1,0 +1,12 @@
+-- Voiced Actor Refined: its unlock voices the interaction being read, so an unlock no interaction opened (another player's, a snapshot) goes through the stock one.
+
+function Patch()
+    if not ui_pda_encyclopedia_tab_varefined or not zz_Encyclopedia_messages_restored then return end
+    local voiced = zz_Encyclopedia_messages_restored.base_unlock_article
+    zz_Encyclopedia_messages_restored.base_unlock_article = function(section)
+        if ui_pda_encyclopedia_tab_varefined.interaction_key then
+            return voiced(section)
+        end
+        return ui_pda_encyclopedia_tab_varefined.ui_pda_encyclopedia_tab_unlock_article(section)
+    end
+end

@@ -1,0 +1,15 @@
+-- Inventory Virtualization: its queued layout holds item handles for several frames; an item destroyed meanwhile is dropped from the queue.
+
+local function forget_destroyed(obj)
+    local window = ui_inventory.GUI
+    if not (window and window:IsShown()) then return end
+    local id = obj:id()
+    for _, container in pairs(window.CC) do
+        if container.layout_job then container:ForgetLayoutObject(id) end
+    end
+end
+
+function Patch()
+    if not zzzzzz_inventory_virtualization then return end
+    RegisterScriptCallback("game_object_on_net_destroy", forget_destroyed)
+end

@@ -1,0 +1,24 @@
+-- The host is the custodian of files: on a joined client Save is a request to it, Load and Last Save are gone. The menu XML is re-parsed on every activation; the pre-session menu has no level and is left as it is.
+
+local function on_xml_read_menu(xml_file_name, xml_obj)
+    if xml_file_name ~= [[ui\ui_mm_main.xml]] and xml_file_name ~= [[ui\ui_mm_main_16.xml]] then return end
+    if not level.present() or CoopManager:IIsHost() then return end
+    for _, page in ipairs({ "menu_main_single", "menu_main_single_dead" }) do
+        local buttons = { "btn_load", "btn_lastsave" }
+        if page == "menu_main_single_dead" or not CoopManager:client_save_requests() then
+            buttons[#buttons + 1] = "btn_save"
+        end
+        for _, btn in ipairs(buttons) do
+            local node = xml_obj:query(page .. " > btn[name=" .. btn .. "]")[1]
+            if node then xml_obj:removeElement(node) end
+        end
+        if page == "menu_main_single" and CoopManager:client_save_requests() then
+            local save = xml_obj:query(page .. " > btn[name=btn_save]")[1]
+            if save then xml_obj:setElementAttr(save, { caption = "st_coop_request_save" }) end
+        end
+    end
+end
+
+function on_xml_read()
+    RegisterScriptCallback("on_xml_read", on_xml_read_menu)
+end

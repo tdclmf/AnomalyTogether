@@ -1,0 +1,116 @@
+<w>
+	<lobby x="0" y="0" width="1024" height="768" stretch="1">
+		<shade x="0" y="0" width="1024" height="768" stretch="1">
+			<texture r="13" g="19" b="20" a="150">ui\ui_at\ui_lobby_fade_h</texture>
+		</shade>
+		<shade_v x="0" y="0" width="1024" height="768" stretch="1">
+			<texture r="10" g="15" b="17" a="150">ui\ui_at\ui_lobby_fade_v</texture>
+		</shade_v>
+
+		<eyebrow x="44" y="56" width="520" height="23" stretch="1">
+			<text complex_mode="0" r="210" g="191" b="131" align="l" vert_align="c" font="tactical16">st_gra_lobby_eyebrow</text>
+		</eyebrow>
+		<title x="44" y="96" width="700" height="67" stretch="1">
+			<text complex_mode="0" r="231" g="231" b="223" align="l" vert_align="c" font="graffiti50"/>
+		</title>
+		<subtitle x="44" y="175" width="560" height="23" stretch="1">
+			<text complex_mode="0" r="187" g="194" b="192" align="l" vert_align="c" font="tactical18"/>
+		</subtitle>
+
+		<head x="44" y="236" width="396" height="29" stretch="1">
+			<text complex_mode="0" r="214" g="218" b="211" align="l" vert_align="c" font="graffiti22">st_gra_lobby_squad</text>
+		</head>
+		<head_line x="44" y="276" width="396" height="1.33" stretch="1">
+			<texture r="195" g="204" b="192" a="54">ui\ui_at\ui_fill</texture>
+		</head_line>
+
+		<list x="44" y="277.33" width="396" height="324" stretch="1"/>
+		<row x="0" y="0" width="396" height="54" stretch="1">
+			<glow x="0" y="0" width="396" height="52.67" stretch="1">
+				<texture r="210" g="191" b="131" a="26">ui\ui_at\ui_lobby_fade_h</texture>
+			</glow>
+			<bar x="0" y="0" width="2" height="52.67" stretch="1">
+				<texture r="210" g="191" b="131" a="255">ui\ui_at\ui_fill</texture>
+			</bar>
+			<name x="12" y="0" width="180" height="54" stretch="1">
+				<text complex_mode="0" r="231" g="231" b="223" align="l" vert_align="c" font="tactical18"/>
+			</name>
+			<you x="200" y="0" width="48" height="54" stretch="1">
+				<text complex_mode="0" r="175" g="182" b="178" align="l" vert_align="c" font="tactical14">st_gra_lobby_you</text>
+			</you>
+			<check x="254" y="19" width="16" height="16" stretch="1">
+				<texture r="182" g="196" b="164" a="255">ui\ui_at\ui_lobby_check</texture>
+			</check>
+			<dash x="257" y="26" width="9" height="2" stretch="1">
+				<texture r="168" g="174" b="170" a="255">ui\ui_at\ui_fill</texture>
+			</dash>
+			<dash_dim x="257" y="26" width="9" height="2" stretch="1">
+				<texture r="110" g="116" b="113" a="255">ui\ui_at\ui_fill</texture>
+			</dash_dim>
+			<status x="278" y="0" width="118" height="54" stretch="1">
+				<text complex_mode="0" r="193" g="199" b="196" align="l" vert_align="c" font="tactical16"/>
+			</status>
+			<status_dim x="278" y="0" width="118" height="54" stretch="1">
+				<text complex_mode="0" r="140" g="148" b="145" align="l" vert_align="c" font="tactical16"/>
+			</status_dim>
+			<line x="0" y="52.67" width="396" height="1.33" stretch="1">
+				<texture r="195" g="204" b="192" a="28">ui\ui_at\ui_fill</texture>
+			</line>
+		</row>
+
+		<hint x="712" y="570" width="268" height="23" stretch="1">
+			<text complex_mode="0" r="210" g="191" b="131" align="l" vert_align="c" font="tactical16">st_gra_lobby_hint_downed</text>
+		</hint>
+		<label x="712" y="604" width="268" height="23" stretch="1">
+			<text complex_mode="0" r="214" g="219" b="212" align="l" vert_align="c" font="tactical16"/>
+		</label>
+		<fraction x="712" y="604" width="268" height="23" stretch="1">
+			<text complex_mode="0" r="210" g="191" b="131" align="r" vert_align="c" font="tactical16"/>
+		</fraction>
+		<bar x="712" y="639" width="268" height="2.67" horz="1" min="0" max="1" pos="0" snap_no_delay="1">
+			<progress x="0" y="0" width="268" height="2.67" stretch="1">
+				<texture r="210" g="191" b="131" a="255">ui\ui_at\ui_fill</texture>
+			</progress>
+			<background x="0" y="0" width="268" height="2.67" stretch="1">
+				<texture r="227" g="235" b="218" a="48">ui\ui_at\ui_fill</texture>
+			</background>
+		</bar>
+
+		<ready x="712" y="656" width="268" height="69" stretch="1">
+			<texture_e>ui\ui_at\ui_lobby_ready_e</texture_e>
+			<texture_d>ui\ui_at\ui_lobby_ready_e</texture_d>
+			<texture_t>ui\ui_at\ui_lobby_ready_h</texture_t>
+			<texture_h>ui\ui_at\ui_lobby_ready_h</texture_h>
+			<text complex_mode="0" r="27" g="32" b="29" align="c" vert_align="c" font="graffiti32">st_gra_lobby_button_ready</text>
+			<text_color>
+				<e r="27" g="32" b="29"/>
+				<h r="27" g="32" b="29"/>
+				<t r="27" g="32" b="29"/>
+			</text_color>
+		</ready>
+		<cancel x="712" y="656" width="268" height="69" stretch="1">
+			<texture_e>ui\ui_at\ui_lobby_cancel_e</texture_e>
+			<texture_d>ui\ui_at\ui_lobby_cancel_e</texture_d>
+			<texture_t>ui\ui_at\ui_lobby_cancel_h</texture_t>
+			<texture_h>ui\ui_at\ui_lobby_cancel_h</texture_h>
+			<text complex_mode="0" r="223" g="215" b="189" align="c" vert_align="c" font="letterica18">st_gra_lobby_button_cancel</text>
+			<text_color>
+				<e r="223" g="215" b="189"/>
+				<h r="223" g="215" b="189"/>
+				<t r="223" g="215" b="189"/>
+			</text_color>
+		</cancel>
+		<home x="44" y="656" width="268" height="69" stretch="1">
+			<texture_e>ui\ui_at\ui_lobby_cancel_e</texture_e>
+			<texture_d>ui\ui_at\ui_lobby_cancel_e</texture_d>
+			<texture_t>ui\ui_at\ui_lobby_cancel_h</texture_t>
+			<texture_h>ui\ui_at\ui_lobby_cancel_h</texture_h>
+			<text complex_mode="0" r="223" g="215" b="189" align="c" vert_align="c" font="letterica18">st_gra_lobby_button_home</text>
+			<text_color>
+				<e r="223" g="215" b="189"/>
+				<h r="223" g="215" b="189"/>
+				<t r="223" g="215" b="189"/>
+			</text_color>
+		</home>
+	</lobby>
+</w>

@@ -1,0 +1,36 @@
+-- Ledge Grabbing: the body follows the same clock and ledge as the first-person climb.
+
+local OLD_getAnimationSpeedModifier = demonized_ledge_grabbing and demonized_ledge_grabbing.getAnimationSpeedModifier
+local OLD_getClimbPathEndPoints = demonized_ledge_grabbing and demonized_ledge_grabbing.getClimbPathEndPoints
+local OLD_stop_hud_motion = game.stop_hud_motion
+local climb_duration
+
+local function getAnimationSpeedModifier()
+    local speed = OLD_getAnimationSpeedModifier()
+    local data = demonized_ledge_grabbing_animation_data.data
+    climb_duration = data.calculatedTime / (data.animationSpeed * speed)
+    return speed
+end
+
+local function getClimbPathEndPoints(actor_pos, collision_pos, inter_pos, climb_pos)
+    local camera_height = actor_pos.y - db.actor:position().y
+    local ledge = vector():set(collision_pos.x, climb_pos.y - camera_height, collision_pos.z)
+    local destination = vector():set(climb_pos.x, ledge.y + 0.07, climb_pos.z)
+    db.actor:play_anchored_animation("coop_ledge_climb", "coop_ledge_climb", climb_duration, ledge, destination)
+    return OLD_getClimbPathEndPoints(actor_pos, collision_pos, inter_pos, climb_pos)
+end
+
+local function stop_hud_motion()
+    db.actor:stop_animation()
+    return OLD_stop_hud_motion()
+end
+
+function Patch()
+    if not demonized_ledge_grabbing then return end
+    local env = getfenv(demonized_ledge_grabbing.tryToClimb)
+    setfenv(demonized_ledge_grabbing.tryToClimb, setmetatable({
+        getAnimationSpeedModifier = getAnimationSpeedModifier,
+        getClimbPathEndPoints = getClimbPathEndPoints,
+        game = setmetatable({ stop_hud_motion = stop_hud_motion }, { __index = game })
+    }, { __index = env, __newindex = env }))
+end

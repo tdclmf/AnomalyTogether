@@ -1,0 +1,352 @@
+; Seats per vehicle (built by CCar::BuildSeats): the driver's seat, the front passenger's, then either rows of two laid out behind them
+; or seats placed by hand. The numbers come from the vehicle models themselves (seat cushions, floors and boards measured in the mesh),
+; metres in the model's own frame (z forward, x right, y up). A vehicle without "seats" keeps 2; one whose driver sits in the middle
+; (the tractor) keeps its single seat. All keys are optional:
+;   seats                 how many seats the rows laid out by the engine make (an even number)
+;   seat_front_passenger  0 for a bus, whose driver has nobody beside
+;   seat_first_gap        from the driver back to the first rear row (default: the model's seat_back bone, else its wheelbase)
+;   seat_row_gap          between the rows after it
+;   seat_width            half the distance between the two seats of a rear row (default: half the front pair's)
+;   seat_rear_dy          how much higher (+) or lower (-) the rear rows sit than the driver
+;   seat_passenger_dy     the same for the front passenger, against the model's seat bone
+;   seat_pos_<i> = x, y, z  seat i placed by hand, counting the driver as 0 and the front passenger as 1, as many as are named (the rows
+;                         are then not laid out). y is where the sitter's origin goes: its pelvis in a car seat, the floor under it
+;                         when it sits on the ground
+;   seat_pose_<i>         0 sits as in a car seat, 1 on the ground (the stalkers' campfire pose: a truck bed, a troop hold)
+;   seat_yaw_<i>          the sitter turned about its own vertical axis, in degrees (+90 faces right, -90 faces left); the player's
+;                         camera is turned the same way when boarding
+;   camera_passenger_dy   the same for the eyes of the passengers, whose height is the driver's, kept between 0.55 and 0.74 above the pelvis
+;   camera_dy             lifts (+) or lowers (-) the driver's eye; the model's own camera_pos is not always at the seated head, and in a
+;                         low car it is within the near plane of the roof (measured: 25 cm or more of roof clearance, never below the chest)
+; The driver is never moved: the car's steering pose and the Zone Cars hands are made for the model's own seat bone.
+
+; cars: four seats, the rear row at the distance of the model's rear cushion; the pelvis is as high as the cushion allows and the head
+; stays under the roof (measured against the model's roof, a seated head reaching 0.84 above the pelvis)
+![veh_bmw_m5_e34]
+seats = 4
+seat_first_gap = 0.76
+seat_passenger_dy = 0.05
+seat_rear_dy = 0.07
+camera_dy = -0.06
+camera_passenger_dy = -0.08
+
+![veh_bmw_m5_e34_worn]
+seats = 4
+seat_first_gap = 0.76
+seat_passenger_dy = 0.05
+seat_rear_dy = 0.07
+camera_dy = -0.06
+camera_passenger_dy = -0.08
+
+![veh_gaz24]
+seats = 4
+camera_dy = -0.11
+seat_first_gap = 0.77
+camera_passenger_dy = -0.03
+
+![veh_gaz3102]
+seats = 4
+seat_first_gap = 0.93
+seat_rear_dy = -0.05
+camera_passenger_dy = -0.01
+seat_passenger_dy = -0.02
+
+![veh_kreosan]
+seats = 4
+seat_first_gap = 0.70
+seat_rear_dy = -0.07
+camera_dy = -0.08
+camera_passenger_dy = -0.04
+seat_passenger_dy = -0.05
+
+![veh_lada2107]
+seats = 4
+seat_first_gap = 0.69
+seat_rear_dy = -0.04
+camera_dy = -0.12
+camera_passenger_dy = -0.02
+seat_passenger_dy = -0.03
+
+![veh_vaz2101]
+seats = 4
+seat_first_gap = 0.7
+seat_rear_dy = -0.10
+camera_dy = -0.14
+camera_passenger_dy = -0.04
+seat_passenger_dy = -0.04
+
+![veh_vaz2108]
+seats = 4
+seat_passenger_dy = 0.01
+seat_rear_dy = 0.06
+camera_dy = -0.04
+camera_passenger_dy = -0.02
+
+![veh_vaz2109]
+seats = 4
+seat_first_gap = 0.72
+seat_rear_dy = -0.06
+camera_dy = -0.10
+camera_passenger_dy = -0.04
+seat_passenger_dy = -0.04
+
+![veh_vaz2110]
+seats = 4
+seat_first_gap = 0.72
+seat_passenger_dy = 0.07
+seat_rear_dy = 0.06
+camera_dy = -0.10
+camera_passenger_dy = -0.01
+
+![veh_moskvich]
+seats = 4
+seat_first_gap = 0.82
+seat_passenger_dy = 0.01
+seat_rear_dy = -0.02
+camera_dy = -0.10
+
+![veh_niva]
+seats = 4
+seat_first_gap = 0.85
+seat_passenger_dy = 0.03
+seat_rear_dy = 0.03
+camera_dy = -0.05
+camera_passenger_dy = -0.04
+
+![veh_zaz]
+camera_dy = 0.01
+seats = 4
+
+![veh_zaz_968]
+seats = 4
+seat_first_gap = 0.70
+seat_rear_dy = -0.07
+camera_dy = -0.08
+camera_passenger_dy = -0.04
+seat_passenger_dy = -0.05
+
+![veh_uaz_01]
+seats = 4
+seat_first_gap = 0.85
+seat_rear_dy = 0.05
+camera_dy = -0.04
+camera_passenger_dy = -0.02
+
+![veh_uaz_02]
+seats = 4
+seat_first_gap = 0.62
+seat_rear_dy = 0.05
+
+; vehicles with a floor to sit on, in the campfire pose, the origin on the floor (the pose's pelvis is 12 cm above it). Wide beds: along
+; both boards facing each other, 0.62 m apart, their feet toward the middle; the pelvis 0.45 m from the board (the back 0.15, a rucksack
+; 0.25 and a margin), or the rucksack goes through it. The armoured carrier and the van are too narrow for that:
+; two columns facing forward, 0.9 m apart
+; ZIL-130: the bed floor at 1.47, 2.3 m wide, from the front board at z 0 to the tailgate at -3.1; four rows along the boards, facing each other
+![veh_zil_130]
+seat_pos_2 = -0.70, 1.48, -0.35
+seat_pose_2 = 1
+seat_yaw_2 = 90
+seat_pos_3 = 0.70, 1.48, -0.35
+seat_pose_3 = 1
+seat_yaw_3 = -90
+seat_pos_4 = -0.70, 1.48, -0.97
+seat_pose_4 = 1
+seat_yaw_4 = 90
+seat_pos_5 = 0.70, 1.48, -0.97
+seat_pose_5 = 1
+seat_yaw_5 = -90
+seat_pos_6 = -0.70, 1.48, -1.59
+seat_pose_6 = 1
+seat_yaw_6 = 90
+seat_pos_7 = 0.70, 1.48, -1.59
+seat_pose_7 = 1
+seat_yaw_7 = -90
+seat_pos_8 = -0.70, 1.48, -2.21
+seat_pose_8 = 1
+seat_yaw_8 = 90
+seat_pos_9 = 0.70, 1.48, -2.21
+seat_pose_9 = 1
+seat_yaw_9 = -90
+
+; ZIL-131 (the model is off centre, its axis at x -0.75): the bed floor at 1.00, 2.8 m wide, front board at z 0.3, tailgate at -3.75; five rows along the boards
+![veh_zil_131]
+seat_pos_2 = -1.70, 1.01, -0.05
+seat_pose_2 = 1
+seat_yaw_2 = 90
+seat_pos_3 = 0.20, 1.01, -0.05
+seat_pose_3 = 1
+seat_yaw_3 = -90
+seat_pos_4 = -1.70, 1.01, -0.67
+seat_pose_4 = 1
+seat_yaw_4 = 90
+seat_pos_5 = 0.20, 1.01, -0.67
+seat_pose_5 = 1
+seat_yaw_5 = -90
+seat_pos_6 = -1.70, 1.01, -1.29
+seat_pose_6 = 1
+seat_yaw_6 = 90
+seat_pos_7 = 0.20, 1.01, -1.29
+seat_pose_7 = 1
+seat_yaw_7 = -90
+seat_pos_8 = -1.70, 1.01, -1.91
+seat_pose_8 = 1
+seat_yaw_8 = 90
+seat_pos_9 = 0.20, 1.01, -1.91
+seat_pose_9 = 1
+seat_yaw_9 = -90
+seat_pos_10 = -1.70, 1.01, -2.53
+seat_pose_10 = 1
+seat_yaw_10 = 90
+seat_pos_11 = 0.20, 1.01, -2.53
+seat_pose_11 = 1
+seat_yaw_11 = -90
+
+; KamAZ: the bed floor at 1.49, 2.3 m wide, from the front board at z 1.5 to the tailgate at -4.45; eight rows along the boards
+![veh_kamaz]
+seat_pos_2 = -0.70, 1.50, 1.15
+seat_pose_2 = 1
+seat_yaw_2 = 90
+seat_pos_3 = 0.70, 1.50, 1.15
+seat_pose_3 = 1
+seat_yaw_3 = -90
+seat_pos_4 = -0.70, 1.50, 0.53
+seat_pose_4 = 1
+seat_yaw_4 = 90
+seat_pos_5 = 0.70, 1.50, 0.53
+seat_pose_5 = 1
+seat_yaw_5 = -90
+seat_pos_6 = -0.70, 1.50, -0.09
+seat_pose_6 = 1
+seat_yaw_6 = 90
+seat_pos_7 = 0.70, 1.50, -0.09
+seat_pose_7 = 1
+seat_yaw_7 = -90
+seat_pos_8 = -0.70, 1.50, -0.71
+seat_pose_8 = 1
+seat_yaw_8 = 90
+seat_pos_9 = 0.70, 1.50, -0.71
+seat_pose_9 = 1
+seat_yaw_9 = -90
+seat_pos_10 = -0.70, 1.50, -1.33
+seat_pose_10 = 1
+seat_yaw_10 = 90
+seat_pos_11 = 0.70, 1.50, -1.33
+seat_pose_11 = 1
+seat_yaw_11 = -90
+seat_pos_12 = -0.70, 1.50, -1.95
+seat_pose_12 = 1
+seat_yaw_12 = 90
+seat_pos_13 = 0.70, 1.50, -1.95
+seat_pose_13 = 1
+seat_yaw_13 = -90
+seat_pos_14 = -0.70, 1.50, -2.57
+seat_pose_14 = 1
+seat_yaw_14 = 90
+seat_pos_15 = 0.70, 1.50, -2.57
+seat_pose_15 = 1
+seat_yaw_15 = -90
+seat_pos_16 = -0.70, 1.50, -3.19
+seat_pose_16 = 1
+seat_yaw_16 = 90
+seat_pos_17 = 0.70, 1.50, -3.19
+seat_pose_17 = 1
+seat_yaw_17 = -90
+camera_dy = -0.03
+
+; GAZ-66: the bed floor at 0.96, 2.0 m wide, from the front board at z 0.45 to the tailgate at -3.15; a 0.7 m step 18 cm high crosses it at z -1.45..-2.15 (a row sits on it); four rows along the boards
+![veh_gaz]
+seat_pos_2 = -0.55, 0.97, -0.10
+seat_pose_2 = 1
+seat_yaw_2 = 90
+seat_pos_3 = 0.55, 0.97, -0.10
+seat_pose_3 = 1
+seat_yaw_3 = -90
+seat_pos_4 = -0.55, 0.97, -0.72
+seat_pose_4 = 1
+seat_yaw_4 = 90
+seat_pos_5 = 0.55, 0.97, -0.72
+seat_pose_5 = 1
+seat_yaw_5 = -90
+seat_pos_6 = -0.55, 1.15, -1.80
+seat_pose_6 = 1
+seat_yaw_6 = 90
+seat_pos_7 = 0.55, 1.15, -1.80
+seat_pose_7 = 1
+seat_yaw_7 = -90
+seat_pos_8 = -0.55, 0.97, -2.62
+seat_pose_8 = 1
+seat_yaw_8 = 90
+seat_pos_9 = 0.55, 0.97, -2.62
+seat_pose_9 = 1
+seat_yaw_9 = -90
+
+; the armoured carrier: the troop hold is 0.96 m wide, its floor at 0.60 (0.53 behind z -1.0); benches stand against the sides at z 0.7-0.9 and 1.2-1.5, so the rows start behind them
+![veh_btr]
+seat_pos_2 = -0.25, 0.61, 0.25
+seat_pose_2 = 1
+seat_pos_3 = 0.25, 0.61, 0.25
+seat_pose_3 = 1
+seat_pos_4 = -0.25, 0.61, -0.65
+seat_pose_4 = 1
+seat_pos_5 = 0.25, 0.61, -0.65
+seat_pose_5 = 1
+seat_pos_6 = -0.25, 0.54, -1.55
+seat_pose_6 = 1
+seat_pos_7 = 0.25, 0.54, -1.55
+seat_pose_7 = 1
+seat_pos_8 = -0.25, 0.54, -2.45
+seat_pose_8 = 1
+seat_pos_9 = 0.25, 0.54, -2.45
+seat_pose_9 = 1
+
+; the UAZ van: the cargo floor at 0.52, 1.4 m wide, behind the partition at z 0.85; a platform at 0.78 crosses it at z -1.0..-1.5 (the third row sits on it)
+![veh_uaz_buhanka]
+camera_dy = 0.14
+seat_pos_2 = -0.30, 0.53, 0.25
+seat_pose_2 = 1
+seat_pos_3 = 0.30, 0.53, 0.25
+seat_pose_3 = 1
+seat_pos_4 = -0.30, 0.53, -0.65
+seat_pose_4 = 1
+seat_pos_5 = 0.30, 0.53, -0.65
+seat_pose_5 = 1
+seat_pos_6 = -0.30, 0.79, -1.25
+seat_pose_6 = 1
+seat_pos_7 = 0.30, 0.79, -1.25
+seat_pose_7 = 1
+camera_passenger_dy = -0.01
+
+; buses: the driver alone in front, then the seats where the model's cushions are, in the car seat pose, the pelvis 10 cm above the cushion
+; LAZ: 16 passenger seats along both walls (cushions at 1.07, the floor at 0.64)
+![veh_laz]
+seat_front_passenger = 0
+seat_pos_1 = -0.20, 1.17, 0.78
+seat_pos_2 = 1.40, 1.17, 0.78
+seat_pos_3 = -0.20, 1.17, 0.28
+seat_pos_4 = 1.40, 1.17, 0.28
+seat_pos_5 = -0.20, 1.17, -0.82
+seat_pos_6 = 1.40, 1.17, -0.87
+seat_pos_7 = -0.20, 1.17, -2.02
+seat_pos_8 = -0.20, 1.17, -3.12
+seat_pos_9 = -0.20, 1.17, -3.92
+seat_pos_10 = 1.40, 1.17, -3.92
+seat_pos_11 = -0.20, 1.17, -4.32
+seat_pos_12 = 1.40, 1.17, -4.32
+seat_pos_13 = -0.20, 1.17, -5.32
+seat_pos_14 = 1.40, 1.17, -5.32
+seat_pos_15 = -0.20, 1.17, -6.22
+seat_pos_16 = 1.40, 1.17, -6.22
+
+; KAVZ: 6 passenger seats (cushions at 1.47, the floor at 1.00)
+![veh_kavz]
+seat_front_passenger = 0
+seat_pos_1 = -0.70, 1.57, -0.42
+seat_pos_2 = -0.70, 1.57, -1.47
+seat_pos_3 = 0.85, 1.57, -1.47
+seat_pos_4 = -0.70, 1.57, -2.47
+seat_pos_5 = 0.85, 1.57, -2.47
+seat_pos_6 = -0.70, 1.57, -3.67
+
+; eye height: the driver's head is 0.65-0.8 above its pelvis in most vehicles; these cameras sat at 0.47-0.59
+![veh_hl2baggi]
+camera_dy = 0.16

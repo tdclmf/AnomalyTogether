@@ -1,0 +1,25 @@
+-- The arena manager offers a new fight to whoever talks to him, also to a fighter who fell and was revived outside while the others are still fighting.
+-- The rank gate is the speaker's: the stock one is a shared info set by a zone that knows no speaker.
+
+local RANK_OK = "<precondition>MPMain_Arena_STOGETHER.speaker_rank_ok</precondition>"
+
+local function on_xml_read_arena(file, xml)
+    if file ~= "gameplay\\dialogs_bar.xml" then return end
+    local dialog = xml:query("dialog[id=bar_arena_man_job]")[1]
+    xml:insertFromXMLString("<dont_has_info>bar_arena_fight</dont_has_info>", dialog)
+    xml:insertFromXMLString(RANK_OK, dialog)
+    local start = xml:query("dialog[id=bar_arena_manager_start]")[1]
+    -- 6 and 7 offer a fight, 10 says the rank is too low
+    for _, id in ipairs({ "6", "7" }) do
+        xml:insertFromXMLString(RANK_OK, xml:query("phrase[id=" .. id .. "]", start)[1])
+    end
+    local low = xml:query("phrase[id=10]", start)[1]
+    for _, node in ipairs(xml:query("has_info", low)) do
+        xml:removeElement(node)
+    end
+    xml:insertFromXMLString("<precondition>MPMain_Arena_STOGETHER.speaker_rank_low</precondition>", low)
+end
+
+function on_xml_read()
+    RegisterScriptCallback("on_xml_read", on_xml_read_arena)
+end

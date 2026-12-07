@@ -1,0 +1,75 @@
+; ЧТО: логика объектов мира (рестрикторы, двери, физобъекты, торговцы) работает только у host. Здесь сказано, какие её
+;   эффекты касаются экрана, управления или позиции игрока: их выполняют игроки рядом с объектом, а не host у себя.
+; ЗАЧЕМ: иначе катсцена, затемнение экрана или подсказка показались бы только у host.
+; КАК: audience_radius — радиус в метрах. Считается от игрока, чьё действие переключило логику (host выполняет его
+;   от имени этого игрока, клиент или host — неважно); если логика переключилась сама (вход в зону, таймер) — от объекта.
+;   Тот, кто сработал, всегда в числе участников; у рестриктора участник и каждый, кто стоит внутри него.
+;   [player_effects] — имена функций xr_effects, которые трогают только экран, управление, звук или позицию актора и
+;   ничего не меняют в мире. Эффект, который меняет мир, сюда не ставь: его выполнили бы несколько раз.
+;
+; КАК ДОБАВИТЬ ДЛЯ МОДА: этот файл не правь. Положи рядом свой файл mod_coop_logic_<мод>.ltx, движок (DLTX) подмешает
+;   его сюда при загрузке. Секцию в нём пиши как @[секция]: так она создастся, если её здесь нет, и дополнится, если есть.
+;   ![секция] не годится: секцию, которой здесь нет, движок выбросит с предупреждением в логе. Строки мода, которого у
+;   игрока нет, ничего не делают.
+
+; object logic runs on the host; what it does to a player's screen, controls or position reaches the players near the object.
+
+[settings]
+; радиус в метрах
+; metres from the player who triggered the logic (or from the object) within which a player takes part
+audience_radius = 15
+
+; xr_effects whose body acts only on the local actor's screen, controls, sound or position and changes nothing in the world
+; each is sent to the audience instead of running on the host
+[player_effects]
+disable_ui
+disable_ui_only
+enable_ui
+run_postprocess
+stop_postprocess
+run_tutorial
+stop_tutorial
+run_cam_effector
+stop_cam_effector
+teleport_actor
+jup_teleport_actor
+save_actor_position
+restore_actor_position
+play_sound_on_actor
+play_snd
+sr_teleport
+aes_earthshake
+x18_gluk
+yan_gluk
+game_credits
+gen_stitch_message
+yanov_invitation
+yanov_invitation2
+intercepted_transmission
+pripyat_strelok_message
+pripyat_strelok_message2
+pripyat_rogue_message
+pripyat_stitch_message
+pripyat_degtyarev_message
+pripyat_unisg_message
+
+; the arena bodies are split into the host's part and the player's part by MPMain_Arena
+bar_arena_teleport
+bar_arena_teleport_2
+bar_arena_weapon_slot
+teleport_for_totaliz_out
+
+; the arena's tips only show a news item to the player
+bar_arena_introduce
+bar_arena_fight_begin
+bar_arena_fight_10
+bar_arena_fight_20
+bar_arena_fight_30
+bar_arena_fight_40
+bar_arena_fight_50
+bar_arena_fight_60
+bar_arena_fight_70
+bar_arena_fight_80
+bar_arena_fight_90
+bar_arena_actor_afraid
+bar_arena_actor_dead

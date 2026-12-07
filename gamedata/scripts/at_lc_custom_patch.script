@@ -1,0 +1,48 @@
+-- Custom level changers (lc_custom): the object's logic runs on the host; whoever stands at it asks for the trip from their own machine, and the party gathers there.
+
+local OLD_teleport_actor = lc_custom and lc_custom.teleport_actor
+local OLD_initialize_obj = xr_logic.initialize_obj
+
+-- PEER
+
+-- the mod takes the destination's vertex on the level it leaves: the graph point's own one is on the destination.
+-- Asked like a level changer: repeats are ignored, and walking away withdraws it.
+local function change_level(pos, _, gvid, angles)
+    level.coop_transfer_request(gvid, game_graph():vertex(gvid):level_vertex_id(), pos, angles, true, true)
+end
+
+function OnNearby(data)
+    local obj = level.object_by_id(data.id)
+    if obj then OLD_teleport_actor(db.actor, obj) end
+end
+
+-- HOST
+
+local function teleport_actor(_, obj)
+    for _, player in pairs(MPMain_Logic_STOGETHER.WorldPlayers()) do
+        -- the radius of the object's logic (scripts\lc_base.ltx)
+        if player:position():distance_to_sqr(obj:position()) <= 100 then
+            IRpcToActor(player, "at_lc_custom_patch", "OnNearby", ISerialize({ id = obj:id() }))
+        end
+    end
+end
+
+-- a save made after the mod's mistyped section (mod_lc_base_at.ltx) holds a state the object never leaves
+local function initialize_obj(obj, st, ...)
+    local section = obj:section()
+    if (section == "lc_bar_garbage" or section == "lc_garbage_bar")
+        and (st.loaded_active_section == "nil" or st.loaded_active_section == "ph_i@idle") then
+        st.loaded_active_section = nil
+    end
+    return OLD_initialize_obj(obj, st, ...)
+end
+
+function Patch()
+    if not lc_custom then return end
+    lc_custom.ChangeLevel = change_level
+    -- the mod moves the player to a spot before it changes level, away from the party, on every pass of the logic; the player stays put
+    lc_custom.db = { actor = { set_actor_position = NOP } }
+    if not IIsHost() then return end
+    lc_custom.teleport_actor = teleport_actor
+    xr_logic.initialize_obj = initialize_obj
+end

@@ -1,0 +1,44 @@
+-- Extra level transitions: the object's logic runs on the host for one actor; whoever stands at it gets the dialog on their own machine, and the party's gate decides the trip.
+
+local OLD_handle = lc_extra_transitions and lc_extra_transitions.handle_nearby_actor
+local OLD_inside = lc_extra_transitions and xr_conditions.is_actor_inside_lc
+
+-- PEER
+
+function OnNearby(data)
+    local obj = level.object_by_id(data.id)
+    if obj then OLD_handle(db.actor, obj) end
+end
+
+-- the gate may refuse a trip, so stock's one-shot flag must not stop the player asking again.
+-- The mod takes the destination's vertex on the level it leaves: the graph point's own one is on the destination.
+-- Asked like a level changer, by the host as well: the party confirms, and walking away withdraws it.
+local function change_level(pos, _, gvid, angles)
+    lc_extra_transitions.change_triggered = false
+    level.coop_transfer_request(gvid, game_graph():vertex(gvid):level_vertex_id(), pos, angles, true, true)
+end
+
+-- HOST
+
+local function anyone_inside(_, obj, p)
+    for _, player in pairs(CoopManager:Players()) do
+        if IRunAs(player, nil, OLD_inside, player, obj, p) then return true end
+    end
+    return false
+end
+
+local function handle_nearby_actor(_, obj)
+    for _, player in pairs(CoopManager:Players()) do
+        if IRunAs(player, nil, OLD_inside, player, obj) then
+            IRpcToActor(player, "at_extra_transitions_patch", "OnNearby", ISerialize({ id = obj:id() }))
+        end
+    end
+end
+
+function Patch()
+    if not lc_extra_transitions then return end
+    lc_extra_transitions.ChangeLevel = change_level
+    if not IIsHost() then return end
+    xr_conditions.is_actor_inside_lc = anyone_inside
+    lc_extra_transitions.handle_nearby_actor = handle_nearby_actor
+end

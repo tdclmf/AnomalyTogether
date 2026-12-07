@@ -1,0 +1,217 @@
+-- MPMain_Travel_STOGETHER: same-level travel is the player's own; a level change is the engine's group transfer, which only needs asking and a status line. A restrictor that puts a player inside a level changer holds him back until the whole party is there. A guide's ride (ka_travel, dialogs_mlr) to another level is such a trip, and its fare is paid when the party leaves.
+
+local NOTICES = {
+    [0] = "st_coop_transfer_waiting", "st_coop_transfer_committing", "st_coop_transfer_busy",
+    "st_coop_transfer_refused", "st_coop_transfer_cancelled", "st_coop_transfer_waiting",
+}
+
+local OLD_ChangeLevel = ChangeLevel
+local OLD_pass = ui_sr_teleport.msg_box_ui.OnMsgOk
+local OLD_reject = ui_sr_teleport.msg_box_ui.OnMsgCancel
+local passes = {} -- host: transition restrictors waiting for the party, section name -> { pos = where the asker was put back, askers = { player id = seen there } }
+local passed -- the section that put this player inside a level changer, until the party leaves
+
+local raised = false
+-- the party is on its way to another level: the actors the level drops now are travelling, not leaving
+leaving = false
+local fares = {} -- host: the fare of each rider whose ride waits for the party
+
+function teleport(pos)
+    db.actor:set_actor_position(pos)
+    hide_hud_pda()
+end
+
+-- the engine authenticates the sender, validates the destination and holds the party gate
+function request(pos, lvid, gvid, angles)
+    level.coop_transfer_request(gvid, lvid, pos, angles, false, true)
+    hide_hud_pda()
+end
+
+-- GUIDES (host): their dialogs run as the rider
+
+local function charge(id)
+    local fare = fares[id]
+    fares[id] = nil
+    local player, npc = CoopManager:Players()[id], fare and level.object_by_id(fare.npc)
+    if player and npc then
+        IRunAs(player, nil, dialogs.relocate_money_from_actor, player, npc, fare.cost)
+    end
+end
+
+-- the dialogs pay before the ride starts: the fare is noted. A ride to another level waits for the party;
+-- any other ride (the guide puts the rider down on the level) is paid once the phrase's actions have run.
+local function note_fare(first, second, cost)
+    local id = db.actor:id()
+    fares[id] = { cost = cost, npc = dialogs.who_is_npc(first, second):id() }
+    CreateTimeEvent("MPMain_Travel_STOGETHER", "fare" .. id, 0, function()
+        if fares[id] and not fares[id].level then charge(id) end
+        return true
+    end)
+end
+
+-- a guide's dialogs module sees this in place of dialogs
+fare_dialogs = setmetatable({ relocate_money_from_actor = note_fare }, { __index = dialogs })
+
+-- the stock ride changes level at once; here the rider's machine asks for the trip, or moves the rider when the ride stays on his level
+local function ride_away(pos, lvid, gvid, angles)
+    local rider = db.actor
+    local graph = game_graph()
+    local there = alife():level_name(graph:vertex(gvid):level_id())
+    local here = alife():level_name(graph:vertex(alife_object(rider:id()).m_game_vertex_id):level_id())
+    angles = angles or VEC_ZERO
+    local data = ISerialize({ x = pos.x, y = pos.y, z = pos.z, lvid = lvid, gvid = gvid, ax = angles.x, ay = angles.y, az = angles.z })
+    if there == here then
+        charge(rider:id())
+        IRpcToActor(rider, "MPMain_Travel_STOGETHER", "OnMove", data)
+    else
+        if fares[rider:id()] then fares[rider:id()].level = there end
+        IRpcToActor(rider, "MPMain_Travel_STOGETHER", "OnRide", data)
+    end
+end
+
+-- any other dialog that changes level, in a peer's dialog, is the peer's trip too
+local function ride(pos, lvid, gvid, angles, ...)
+    if db.actor:id() == 0 then
+        return OLD_ChangeLevel(pos, lvid, gvid, angles, ...)
+    end
+    return ride_away(pos, lvid, gvid, angles)
+end
+
+-- only a ride to the level the party leaves for is paid; one refused, cancelled or overtaken by another trip is not
+local function settle_fares(destination)
+    for id, fare in pairs(fares) do
+        if fare.level == destination then charge(id)
+        elseif fare.level then fares[id] = nil end
+    end
+end
+
+-- TRANSITIONS: a level restrictor drops the player inside the level changer, from where he cannot walk back out
+
+local function check_passes()
+    if not next(passes) then return UnregisterScriptCallback("actor_on_update", check_passes) end
+    local players, radius = MPMain_Logic_STOGETHER.WorldPlayers(), MPMain_Logic_STOGETHER.AUDIENCE_RADIUS
+    for name, wait in pairs(passes) do
+        local asked, away = false, false
+        for _, player in pairs(players) do
+            if player:alive() and player:position():distance_to(wait.pos) > radius then away = true end
+        end
+        -- an asker counts until seen to walk off: the host sees a peer that was just put back a moment later
+        for id, seen in pairs(wait.askers) do
+            local player = players[id]
+            if player and player:alive() and player:position():distance_to(wait.pos) <= radius then
+                wait.askers[id], asked = true, true
+            elseif seen or not player or not player:alive() then
+                wait.askers[id] = nil
+            else
+                asked = true
+            end
+        end
+        -- whoever asked has walked off, died or left: the request goes with the last of them
+        if not (asked and away) then
+            passes[name] = nil
+            if asked then CoopManager:rpc_all("MPMain_Travel_STOGETHER", "OnPass", ISerialize({ name = name })) end
+        end
+    end
+end
+
+-- a party that is already together passes at once, without a word about waiting
+function AskPass(data)
+    if not IIsHost() then return end
+    local waiting, sender = passes[data.name], CoopManager:RpcSender()
+    local wait = waiting or { pos = vector():set(data.x, data.y, data.z), askers = {} }
+    wait.askers[sender:id()] = wait.askers[sender:id()] or false
+    passes[data.name] = wait
+    RegisterScriptCallback("actor_on_update", check_passes)
+    check_passes()
+    if not passes[data.name] then return end
+    -- the first request tells the party, a later one reminds whoever was put back again
+    if waiting then IRpcToActor(sender, "MPMain_Travel_STOGETHER", "OnPassWait", "")
+    else CoopManager:rpc_all("MPMain_Travel_STOGETHER", "OnPassWait", "") end
+end
+
+local function pass(self)
+    -- other restrictors move the player around the level and stay his own
+    if not MPMain_Logic_STOGETHER.IsLevelRestrictor(self.name) then return OLD_pass(self) end
+    -- back inside the map while the party gathers, as its "No" does: nothing else stops a walk past the level's edge.
+    -- The stock "No" moves the actor alone, so a car goes with him as the stock "Yes" takes it
+    local car = db.actor:get_attached_vehicle()
+    OLD_reject(self)
+    local pos = db.actor:position()
+    if car then car:force_set_position(pos) end
+    local data = { name = self.name, x = pos.x, y = pos.y, z = pos.z }
+    if IIsHost() then
+        AskPass(data)
+    else
+        OnICustomScriptAction("MPMain_Travel_STOGETHER", "AskPass", ISerialize(data), true, 0)
+    end
+end
+
+function OnPassWait()
+    if not db.actor then return end
+    news_manager.send_tip(db.actor, game.translate_string("st_coop_transfer_gather"), nil, nil, 5000)
+end
+
+function OnPass(data)
+    -- the broadcast also reaches a spectator and a player whose level is still loading
+    if not db.actor or not db.actor:alive() or CoopManager:is_spectator(db.actor:id()) then return end
+    passed = data.name
+    OLD_pass(data)
+end
+
+local function net_destroy()
+    passes, passed = {}, nil
+end
+
+-- RIDER
+
+function OnMove(data)
+    teleport(vector():set(data.x, data.y, data.z))
+end
+
+function OnRide(data)
+    request(vector():set(data.x, data.y, data.z), data.lvid, data.gvid, vector():set(data.ax, data.ay, data.az))
+end
+
+function Patch()
+    RegisterScriptCallback("on_before_level_changing", function() raised = true end)
+    RegisterScriptCallback("actor_on_first_update", function() leaving = false end)
+    RegisterScriptCallback("actor_on_net_destroy", net_destroy)
+    ui_sr_teleport.msg_box_ui.OnMsgOk = pass
+    if IIsHost() then
+        ka_travel.ChangeLevel, ka_travel.dialogs = ride_away, fare_dialogs
+        mlr_utils.ChangeLevel = ride_away
+        dialogs_mlr.dialogs = fare_dialogs
+        _G.ChangeLevel = ride
+        return
+    end
+    _G.ChangeLevel = function(pos, lvid, gvid, angles) request(pos, lvid, gvid, angles or VEC_ZERO) end
+end
+
+-- ENGINE
+
+-- the engine calls this for every transfer status except Ready, and for a wait only when who is awaited changes; reasons 0 and 5 name who is being waited for and the level the party goes to.
+function transfer_status(reason, names, destination)
+    if reason == 1 then
+        leaving, passed = true, nil
+        settle_fares(destination)
+        SendScriptCallback("coop_level_changing", destination)
+        if not raised then SendScriptCallback("on_before_level_changing") end
+        raised = false
+    elseif reason == 3 or reason == 4 then
+        settle_fares()
+        raised = false
+        -- the trip is off: whoever a restrictor put inside the level changer goes back out, as its "No" does
+        if passed then OLD_reject({ name = passed }) end
+        passed = nil
+    elseif reason == 2 and passed then
+        OLD_reject({ name = passed })
+        passed = nil
+    end
+    local text = game.translate_string(NOTICES[reason])
+    if reason == 0 or reason == 5 then
+        text = string.format(text, game.translate_string(destination), names)
+    end
+    -- the actor is gone while the level is being left
+    if not db.actor then return end
+    news_manager.send_tip(db.actor, text, nil, nil, 5000)
+end

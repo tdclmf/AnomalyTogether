@@ -1,0 +1,45 @@
+; как устроен этот файл и как добавить своё: _readme.ltx в этой папке
+; AlifeTactics compares ids with its captured AC_ID (0) and reads db.actor: any player, and the player nearest the creature.
+; Not listed: at_world_trace, at_hud and at_reaction (log and debug overlay), the knife swing (a peer's miss alerts nobody), and `add(AC_ID)` in at_maneuvers._get_threats.
+[at_behaviors]
+_get_bucket
+_update_push_npc
+_try_open_pull
+
+[at_commitment]
+_try_extend_hold
+
+[at_core]
+is_enemy_vulnerable
+
+[at_crossfire]
+_on_before_hit
+
+[at_danger]
+_has_admitted_stamp = npc:position()
+danger_in_radius = npc:position()
+eval_danger_raw = self.object:position()
+script_action_danger_corpse
+_rx_ff_check_all_in_los = self.object:position()
+
+[at_gear]
+_get_carrier_record
+
+[at_maneuvers]
+_get_threats
+_check_actor_close = npc:position()
+_reset_memo
+_try_begin_maneuver
+_try_seize
+
+[at_mutants]
+_check_claw_block
+_update_mutant = mob:position()
+
+[at_sound]
+_on_enemy_eval
+_on_hear
+_on_before_hit
+
+[at_compat]
+_register_gbo_wrapper

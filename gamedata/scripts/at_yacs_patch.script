@@ -1,0 +1,71 @@
+-- YACS: the host's save goes through only when every player passes the campfire rule YACS applies to one.
+
+local function near_lit_campfire(actor)
+    for id in pairs(bind_campfire.campfires_all) do
+        local fire = level.object_by_id(tonumber(id))
+        local campfire = fire and fire:get_campfire()
+        if campfire and campfire:is_on() and actor:position():distance_to_sqr(fire:position()) <= ish_campfire_saving.campfire_radius + 4 then
+            return true
+        end
+    end
+    return false
+end
+
+local function in_cover(actor)
+    local manager = surge_manager.get_surge_manager()
+    manager:init_surge_covers()
+    return manager:pos_in_cover(actor:position())
+end
+
+local function base_is_neutral(smart, faction, actor)
+    for _, other in pairs(game_relations.factions_table) do
+        if smart.props[other] > 0 and relation_registry.community_relation(other, faction) + relation_registry.community_goodwill(other, actor:id()) >= 0 then
+            return true
+        end
+    end
+    return false
+end
+
+-- the smart's dist_to_actor is the nearest player's, so the distance is taken from this player
+local function in_friendly_base(actor)
+    if not in_cover(actor) then
+        return false
+    end
+    local faction = MPMain_ClientState_STOGETHER.DefaultFaction(actor)
+    for name, smart in pairs(SIMBOARD.smarts_by_names) do
+        if smart.is_on_actor_level and smart.props.base > 0
+            and smart.position:distance_to(actor:position()) < ish_campfire_saving.base_radius
+            and (smart.props[faction] > 0 or smart.props.all > 0
+                or ish_campfire_saving.bonus_bases[name] and ish_campfire_saving.bonus_bases[name][faction]
+                or ish_campfire_saving.neutral_bases and base_is_neutral(smart, faction, actor)) then
+            return true
+        end
+    end
+    return false
+end
+
+local function with_friendly_boss(actor)
+    if not ish_campfire_saving.enable_friendly_bosses or not in_cover(actor) then
+        return false
+    end
+    local found = false
+    level.iterate_nearest(actor:position(), ish_campfire_saving.base_radius, function(object)
+        if object:id() > 0 and ish_campfire_saving.the_bawses[object:section()] and object:alive() then
+            local relation = game_relations.get_npcs_relation(object, actor)
+            found = found or relation == game_object.friend or ish_campfire_saving.enable_neutral_bosses and relation == game_object.neutral
+        end
+        return false
+    end)
+    return found
+end
+
+function Patch()
+    if not ish_campfire_saving then return end
+    local actor_can_save = MPMain_Saving_STOGETHER.actor_can_save
+    MPMain_Saving_STOGETHER.actor_can_save = function(actor)
+        return actor_can_save(actor) and (not ish_campfire_saving.campfire_saving
+            or near_lit_campfire(actor) or in_friendly_base(actor) or with_friendly_boss(actor))
+    end
+    -- the emergency token would save without the party's agreement
+    ish_campfire_saving.redeem_token = RETURN_FALSE
+end

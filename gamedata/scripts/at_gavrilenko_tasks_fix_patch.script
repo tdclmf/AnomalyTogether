@@ -1,0 +1,10 @@
+-- Gavrilenko tasks fix: the mod completes the tasks that point at an npc when a dialog window opens; a peer's talk is a session the host begins as that peer.
+
+local function coop_dialog_started()
+    z_gavrilenko_tasks_fix.GUI_on_show("Dialog")
+end
+
+function Patch()
+    if not IIsHost() or not z_gavrilenko_tasks_fix then return end
+    RegisterScriptCallback("coop_dialog_started", coop_dialog_started)
+end

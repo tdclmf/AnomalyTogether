@@ -1,0 +1,30 @@
+-- at_zcp_civil_war_patch: ZCP civil war: every stalker in it is the enemy of every player, also of one who joins later, not only of the literal id 0.
+
+local OLD_setup = smr_civil_war and smr_civil_war.setup_stalker_relation
+
+local function enemy_to_players(squad)
+    for k in squad:squad_members() do
+        local se_obj = alife_object(k.id)
+        if se_obj and IsStalker(nil, se_obj:clsid()) then
+            for id in pairs(CoopManager:Players()) do se_obj:force_set_goodwill(-5000, id) end
+        end
+    end
+end
+
+local function setup_stalker_relation(squad)
+    OLD_setup(squad)
+    enemy_to_players(squad)
+end
+
+local function player_joined()
+    for id in pairs(smr_civil_war.civil_war_stalkers) do
+        local squad = alife_object(id)
+        if squad then enemy_to_players(squad) end
+    end
+end
+
+function Patch()
+    if not smr_civil_war or not IIsHost() then return end
+    smr_civil_war.setup_stalker_relation = setup_stalker_relation
+    RegisterScriptCallback("coop_player_joined", player_joined)
+end

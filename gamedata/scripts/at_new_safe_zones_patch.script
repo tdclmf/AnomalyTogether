@@ -1,0 +1,8 @@
+-- New Safe Zones: the map-icon cubes are world objects only the host creates and removes; every player runs the coordinate check and the icons for itself.
+
+function Patch()
+    if not TB_Coordinate_Based_Safe_Zones or IIsHost() then return end
+    TB_Coordinate_Based_Safe_Zones.add_tiny_cubes_to_world = NOP
+    TB_Coordinate_Based_Safe_Zones.remove_tiny_cubes_from_world = NOP
+    TB_Coordinate_Based_Safe_Zones.remove_all_cubes_for_v_1_5 = NOP
+end

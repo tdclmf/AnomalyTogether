@@ -1,0 +1,44 @@
+-- True identity stays separate from the explicitly selected voice persona.
+local supported={stalker=true,bandit=true,army=true,dolg=true,freedom=true,monolith=true,csky=true,ecolog=true,killer=true}
+local voice_presets={"stalker","bandit","army","dolg","freedom","monolith","csky","ecolog","killer"}
+local aliases={military="army",duty="dolg",clear_sky="csky",scientist="ecolog",scientists="ecolog",mercenary="killer",mercenaries="killer"}
+
+function normalize(community)
+    if supported[community] then return community end
+    community=(community or "stalker"):gsub("^actor_","")
+    return aliases[community] or community
+end
+
+function get()
+    local community
+    if type(get_actor_true_community)=="function" then
+        local ok,value=pcall(get_actor_true_community)
+        if ok and type(value)=="string" and value~="" then community=value end
+    end
+    if not community and db.actor and db.actor.character_community then
+        local ok,value=pcall(db.actor.character_community,db.actor)
+        if ok and type(value)=="string" and value~="" then community=value end
+    end
+    community=normalize(community)
+    return community,supported[community] and community or "stalker"
+end
+
+function has_folklore()
+    -- The shipped eleven stories have a shared loner narrator, not separate
+    -- faction-specific voices. Bandit folklore remains explicitly removed.
+    return voice_profile()=="stalker"
+end
+
+function profile()
+    local _,voice=get()
+    return voice
+end
+
+function voice_profile()
+    local value=zone_actions.option("voice_profile")
+    local index=tonumber(value)
+    if index and index>=1 and index<=#voice_presets and index==math.floor(index) then
+        return voice_presets[index]
+    end
+    return profile()
+end

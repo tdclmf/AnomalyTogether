@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+  <string id="st_at_revive_title"><text>Revival</text></string>
+  <string id="st_at_revive_no_medkit"><text>Cannot revive: no medkit</text></string>
+  <string id="st_at_revive_item_lost"><text>Spent on a revive, one use: %s</text></string>
+  <string id="st_at_paw_remove_pin"><text>Remove pin</text></string>
+  <string id="st_at_wf_point_captured"><text>%s captured a point: %s</text></string>
+  <string id="st_at_wf_point_lost"><text>%s took your point: %s</text></string>
+</string_table>

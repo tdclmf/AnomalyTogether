@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="windows-1250"?>
+<string_table>
+	<string id="st_gra_lobby_eyebrow"><text>Raid</text></string>
+	<string id="st_gra_lobby_squad"><text>SQUAD</text></string>
+	<string id="st_gra_lobby_you"><text>(you)</text></string>
+	<string id="st_gra_lobby_ready"><text>Ready</text></string>
+	<string id="st_gra_lobby_arrived"><text>Not ready</text></string>
+	<string id="st_gra_lobby_loading"><text>Loading</text></string>
+	<string id="st_gra_lobby_progress"><text>Squad ready</text></string>
+	<string id="st_gra_lobby_countdown"><text>Starting in</text></string>
+	<string id="st_gra_lobby_seconds"><text>%d s</text></string>
+	<string id="st_gra_lobby_button_ready"><text>READY</text></string>
+	<string id="st_gra_lobby_button_cancel"><text>CANCEL READY</text></string>
+	<string id="st_gra_lobby_button_home"><text>TO THE SHELTER</text></string>
+	<string id="st_gra_lobby_home_confirm"><text>Cancel the raid and return the squad to the shelter?</text></string>
+	<string id="st_gra_raid_locked"><text>A raid is under way. Only its members can join.</text></string>
+	<string id="st_gra_lobby_hint_downed"><text>Enter - ready</text></string>
+	<string id="st_gra_travel_refused"><text>%s refused the trip</text></string>
+	<string id="st_gra_raid_exited"><text>You left the raid. Waiting for the others</text></string>
+	<string id="st_gra_raid_exited_other"><text>%s left the raid</text></string>
+	<string id="st_gra_lab_exited"><text>You left the underground. Waiting for the others</text></string>
+	<string id="st_gra_lab_exited_other"><text>%s left the underground</text></string>
+</string_table>

@@ -1,0 +1,39 @@
+-- Combat: host NPC damage runs the existing provider chain as the real shooter; player damage remains owner-local.
+
+local OLD_is_enemy = xr_combat_ignore.is_enemy
+
+function Patch()
+    -- These native functors are resolved on each hit; registered provider callbacks retain their original order.
+    for _, name in ipairs({ "CAI_Stalker__BeforeHitCallback", "CBaseMonster__BeforeHitCallback" }) do
+        local original = _G[name]
+        _G[name] = function(victim, shot, bone)
+            local shooter = shot.draftsman
+            if not IIsHost() then
+                if shooter and IsActorLocal(shooter) then original(victim, hit(shot), bone) end
+                return true
+            end
+            if not (shooter and IsPlayer(shooter:id())) then return original(victim, shot, bone) end
+            return IRunAs(shooter, victim, original, victim, shot, bone)
+        end
+    end
+    -- on_before_hit_after_calcs runs where the victim takes damage, so a player's own damage keeps its listeners as they are
+    local after_calcs = _G.CBeforeHitAfterCalcs
+    _G.CBeforeHitAfterCalcs = function(shot, victim, bone)
+        local shooter = shot.draftsman
+        if not (IIsHost() and shooter and IsPlayer(shooter:id())) or IsPlayer(victim:id()) then
+            return after_calcs(shot, victim, bone)
+        end
+        return IRunAs(shooter, victim, after_calcs, shot, victim, bone)
+    end
+    -- The runtime-read condition boundary covers peace zones, bribes and companion relation listeners together.
+    xr_combat_ignore.is_enemy = function(npc, enemy, ...)
+        if enemy and CoopManager:is_spectator(enemy:id()) then return false end
+        local player = enemy and IsPlayer(enemy:id()) and enemy
+        if not player then
+            local anchor = MPMain_Sim_STOGETHER.FollowAnchorForNpc(npc:id())
+            player = anchor and IsPlayer(anchor) and level.object_by_id(anchor)
+        end
+        if player then return IRunAs(player, npc, OLD_is_enemy, npc, enemy, ...) end
+        return OLD_is_enemy(npc, enemy, ...)
+    end
+end

@@ -1,0 +1,16 @@
+-- Dotmarks cars: the provider has no marker class for vehicles, so a car gets the interaction dot of any other interactable object; getting in stays the engine's use.
+
+function Patch()
+    if not dotmarks_main then return end
+    RegisterScriptCallback("dotmarks_on_new_object_scan", function(id, args)
+        -- another script has already classified the object
+        if not (id and args) or args.texture or not args.ret_value then return end
+        if args.clsid ~= clsid.car then return end
+        args.logged_type = "a vehicle"
+        args.texture = dotmarks_main.cfg.marker_dotmark or "ui_catsy_marker_intdot"
+        args.no_sec = true
+        args.interact_dist = 5
+        args.refresh_text = true
+        args.hint_filters = { ["car_character_use"] = "car_character_use" }
+    end)
+end

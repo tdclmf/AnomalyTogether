@@ -1,0 +1,6 @@
+-- New Stashes Location: the stashes it adds are world objects only the host creates.
+
+function Patch()
+    if not tb_new_stashes or IIsHost() then return end
+    tb_new_stashes.make_new_stashes = NOP
+end

@@ -1,0 +1,2120 @@
+-- MPMain_GRA_patches: the mods of Raid into the Dark (GRA) made for co-op: the shelter's windows, the raid and its rewards.
+if not raid_main or not raid_utils or not raid_tasks_main then function Patch() end return end
+local OLD_windows = {}
+for _, name in ipairs({ "open_raid_radio_gui", "open_raid_notebook_gui", "open_raid_map_gui", "open_raid_btr_gui",
+    "open_raid_heli_gui", "open_raid_workbench_ui", "open_raid_psi_emitter_gui" }) do
+    OLD_windows[name] = xr_effects[name]
+end
+
+local SHELTER_CHANGES = {
+    { owner = raid_notebook_gui and raid_notebook_gui.RaidNotebook, name = "OnAcceptTask" },
+    { owner = raid_notebook_gui and raid_notebook_gui.RaidNotebook, name = "OnBuyUpgrade" },
+    { owner = raid_notebook_gui and raid_notebook_gui.RaidNotebook, name = "OnClickTaskInformantOption" },
+    { owner = raid_map_gui and raid_map_gui.RaidMap, name = "OnClickMapInformantOption" },
+    { owner = raid_shelter_upgrades_gui and raid_shelter_upgrades_gui.RaidUpgrades, name = "OnClickBtnOk" },
+    { owner = raid_shelter_upgrades_gui and raid_shelter_upgrades_gui.RaidUpgrades, name = "OnClickBtnOkFuel" },
+    { owner = raid_events, name = "generate_events" },
+    { owner = raid_tasks_main, name = "generate_tasks" },
+    { owner = raid_tasks_dungeons, name = "issue_task_dungeon" },
+    { owner = raid_utils, name = "give_task_penalty" },
+    { owner = raid_utils, name = "raid_change_goodwill" },
+    -- these two change the goodwill on the machine that uses the item; a peer tells the host what changed
+    { owner = ui_inventory.UIInventory, name = "Action_Donate", own_goodwill = true },
+    { owner = raid_utils, name = "unpack_event_item", own_goodwill = true },
+}
+for _, change in ipairs(SHELTER_CHANGES) do
+    if change.owner then change.original = change.owner[change.name] end
+end
+
+local INSURANCE = raid_notebook_gui and raid_notebook_gui.informant_options_ar[2].info
+
+local OLD_kill_callbacks = {
+    achievement = raid_achievements and raid_achievements.squad_on_npc_death,
+    weapon = raid_statistics_manager and {
+        npc_on_death_callback = raid_statistics_manager.npc_on_death_callback,
+        monster_on_death_callback = raid_statistics_manager.monster_on_death_callback,
+    },
+}
+local OLD_crow_death = raid_achievements and raid_achievements.crow_binder_on_death_base
+local OLD_complete_raid_task = raid_achievements and raid_achievements.increment_count_complete_tasks_raid
+local OLD_report_kills = raid_return_report and raid_return_report.get_str_kills
+local OLD_report_tasks = raid_return_report and raid_return_report.get_str_number_tasks
+local OLD_report_items = raid_return_report and raid_return_report.get_str_items_amount
+local OLD_report_rank = raid_return_report and raid_return_report.get_str_earned_ranks
+local OLD_send_report = raid_return_report and raid_return_report.send_report
+local OLD_compile_report = raid_return_report and raid_return_report.compile_report
+
+local OLD_get_freq = item_radio.get_freq
+local OLD_change_freq = item_radio.change_freq
+local OLD_reward_news = raid_utils.task_reward_news
+local OLD_task_update = task_manager.CRandomTask.update
+local OLD_task_msg = raid_utils.raid_send_task_msg
+local OLD_evacuation_status = task_status_functor.raid_task_evacuation_status_functor
+
+local OLD_spawn_phantoms = raid_phantoms and raid_phantoms.spawn_xphantoms
+local OLD_release_phantoms = raid_phantoms and raid_phantoms.release_phantoms
+local OLD_script_target = sim_squad_scripted.sim_squad_scripted.get_script_target
+
+local INJECTOR_MUTANTS = {
+    [1] = { "flesh_s", "boar_s" },
+    [2] = { "dog_s", "SM_LURKER" },
+    [3] = { "pseudodog_s", "dog_s", "SM_LURKER", "flesh_s", "boar_s" },
+    [4] = { "bloodsucker_s", "pseudodog_s", "psy_dog_s" },
+    [5] = { "flesh_s", "boar_s", "dog_s", "SM_LURKER", "pseudodog_s", "bloodsucker_s", "psy_dog_s", "chimera_s" },
+}
+
+local function injector_ignores(monster, active)
+    local monster_class = monster:clsid()
+    local monster_kind = ini_sys:r_string_ex(monster:section(), "kind") or "null"
+    for tier, mutants in pairs(INJECTOR_MUTANTS) do
+        if active[tier] then
+            for _, kind in ipairs(mutants) do
+                local class_id = clsid[kind]
+                if (class_id and monster_class == class_id) or monster_kind == kind then return true end
+            end
+        end
+    end
+    return false
+end
+
+local OLD_is_lite_mode = raid_main.IsRaidLiteMode
+local OLD_start_super_surge = raid_super_surge_manager and raid_super_surge_manager.start_super_surge
+local OLD_end_super_surge = raid_super_surge_manager and raid_super_surge_manager.end_surge
+local OLD_disconnect = ui_main_menu.main_menu.OnButton_disconnect_clicked
+local OLD_transfer_status = MPMain_Travel_STOGETHER.transfer_status
+
+local LAB_WINDOWS = {
+    raid_in_lab_restrictor = raid_travel_restrictors_in_lab and { window = raid_travel_restrictors_in_lab.raid_msg_box_ui },
+    raid_out_lab_restrictor = raid_travel_restrictors_out_lab and { window = raid_travel_restrictors_out_lab.raid_msg_box_ui },
+}
+for _, exit in pairs(LAB_WINDOWS) do
+    exit.init, exit.ok, exit.cancel = exit.window.InitControls, exit.window.OnMsgOk, exit.window.OnMsgCancel
+end
+local transfer_actor_id
+local travel_request -- host: pending raid departure or lab descent
+local running_stock_lab_transfer = false
+local lab_entry_window -- the initiator has confirmed this window
+local lab_descent_prompt -- another player initiated the descent
+local open_lab_windows = {} -- host: the players whose lab window is open; the restrictor fires on every update while they stand in it
+
+local OLD_art_effects = raid_artefacts and raid_artefacts.raid_launch_art_effects
+local OLD_artefact_writers = raid_artefacts and {
+    randomizeArtefact = raid_artefacts.randomizeArtefact,
+    change_tier_random_art = raid_artefacts.change_tier_random_art,
+    copyFromData = raid_artefacts.copyFromData,
+} or {}
+
+local function new_raid()
+    return { phase = "home", members = {}, results = {}, injectors = {}, anabiotic = {}, graves = {}, arriving = {}, owed = {}, left = {}, backpacks = {},
+        lab_exits = {}, kills = {}, completed_tasks = 0, host_lost = false }
+end
+
+local raid = new_raid()
+local party_exit_pending = false
+local next_tick = 0
+local frequencies = {}
+local stock_death_outcome -- set while GRA applies personal losses and recovery
+local local_outcome_raid_time
+local death_callback_seen = false
+local after_death -- host: the name of the save asked for after a death, until the engine reports it written
+local matrix_droppers = {} -- host: the player who last dropped each matrix; its scan by an anomaly is his upgrade
+local scanned_by -- host: the player whose matrix scan is being finished
+local disconnecting = false
+local waiting_for_raid_report = false
+
+
+-- SHELTER
+
+local function shelter_state()
+    return {
+        tasks = raid_tasks_main.raid_tasks_t,
+        active_tasks = raid_tasks_main.raid_active_tasks,
+        dungeon_tasks = raid_tasks_dungeons and raid_tasks_dungeons.raid_dunge_active_tasks,
+        task_reset = raid_tasks_main.reset_time,
+        events = raid_events and raid_events.raid_active_events,
+        event_reset = raid_events and raid_events.reset_time,
+        researched = treasure_manager.level_researched,
+        upgrades = raid_notebook_gui_shelter and raid_notebook_gui_shelter.raid_shelter_upgrades,
+        psi_plan = raid_spawn_psi_emitter_plan and raid_spawn_psi_emitter_plan.is_psi_emitter_plan,
+        radio = raid_radio and raid_radio.state_raid_radio,
+        artefact_kinds = raid_artefacts and raid_artefacts.raid_typs_arts,
+        artefacts_studied = raid_artefacts and raid_artefacts.number_artifacts_studied,
+    }
+end
+
+local function apply_shelter_state(state)
+    raid_tasks_main.raid_tasks_t = state.tasks
+    raid_tasks_main.raid_active_tasks = state.active_tasks
+    if raid_tasks_dungeons then raid_tasks_dungeons.raid_dunge_active_tasks = state.dungeon_tasks end
+    raid_tasks_main.reset_time = state.task_reset
+    if raid_events then
+        raid_events.raid_active_events = state.events
+        raid_events.reset_time = state.event_reset
+    end
+    treasure_manager.level_researched = state.researched
+    if raid_notebook_gui_shelter then raid_notebook_gui_shelter.raid_shelter_upgrades = state.upgrades end
+    if raid_spawn_psi_emitter_plan then raid_spawn_psi_emitter_plan.is_psi_emitter_plan = state.psi_plan end
+    if raid_radio then raid_radio.state_raid_radio = state.radio end
+    if raid_artefacts then
+        raid_artefacts.raid_typs_arts = state.artefact_kinds
+        raid_artefacts.number_artifacts_studied = state.artefacts_studied
+    end
+end
+
+function OpenWindow(state)
+    if not IIsHost() then apply_shelter_state(state) end
+    OLD_windows[state.window]()
+end
+
+function OnShelterState(state)
+    if IIsHost() then return end
+    apply_shelter_state(state)
+    local notebook = raid_notebook_gui and raid_notebook_gui.GUI
+    if notebook and notebook:IsShown() then
+        local position = notebook.task_scroll:GetCurrentScrollPos()
+        notebook:UpdateTaskMenu()
+        notebook.task_scroll:SetScrollPos(position)
+        notebook:UpdateShelterMenu()
+        notebook:UpdateButtonsTaskInformant()
+    end
+    local map = raid_map_gui and raid_map_gui.GUI
+    if map and map:IsShown() and raid_map_gui.picked_map ~= "nil" then
+        map:UpdateMapDetails(raid_map_gui.picked_map)
+        map:UpdateMapInformant()
+    end
+end
+
+function NotebookAction(data)
+    if not raid_notebook_gui or not raid_notebook_gui_shelter then return end
+    if not IIsHost() then return end
+    if data.fn == "OnBuyUpgrade" and raid_notebook_gui_shelter.raid_shelter_upgrades[data.index].active then return end
+    local button = { Enable = NOP }
+    local notebook = {
+        task_conts = { { task_sec = data.section } },
+        task_scroll = { GetCurrentScrollPos = function() return 0 end, SetScrollPos = NOP },
+        task_informator = { opt = { button, button, button, button, button } },
+        UpdateTaskMenu = NOP,
+        UpdateShelterMenu = NOP,
+        UpdateButtonsTaskInformant = NOP,
+    }
+    IRunAs(CoopManager:RpcSender(), nil, raid_notebook_gui.RaidNotebook[data.fn], notebook, data.index)
+end
+
+function MapOption(data)
+    if not raid_map_gui then return end
+    if not IIsHost() then return end
+    local map = {
+        map_informant_opt = { [data.index] = { event_idx = data.event } },
+        UpdateMapDetails = NOP,
+        UpdateMapInformant = NOP,
+    }
+    raid_map_gui.picked_map = data.level
+    IRunAs(CoopManager:RpcSender(), nil, raid_map_gui.RaidMap.OnClickMapInformantOption, map, data.index)
+end
+
+function Goodwill(data)
+    if not IIsHost() then return end
+    raid_utils.raid_change_goodwill(data.comm, data.value)
+end
+
+function OrderVehicle(data)
+    if not raid_shelter_upgrades_gui or not raid_tables then return end
+    if not IIsHost() or has_alife_info("raid_upgrade_" .. data.sec) then return end
+    local window = { cur_sec = data.sec, cur_cost = raid_tables["raid_" .. data.sec .. "_cost"], UpdateUI = NOP }
+    IRunAs(CoopManager:RpcSender(), nil, raid_shelter_upgrades_gui.RaidUpgrades[data.fn], window)
+end
+
+function RadioSet(data)
+    if not raid_radio then return end
+    if not IIsHost() then return end
+    raid_radio.spawn_radio(data.state)
+end
+
+local function peer_box_used(box, player)
+    if not raid_tasks_search_treasures_delivery then return end
+    IRunAs(player, nil, raid_tasks_search_treasures_delivery.physic_object_on_use_callback, box, player)
+end
+
+local function peer_item_take(player, item)
+    if raid_spawn_psi_emitter_plan then
+        IRunAs(player, nil, raid_spawn_psi_emitter_plan.actor_on_item_take_plan, item)
+        raid_spawn_psi_emitter_plan.actor_on_item_take_card_agr_und(item)
+    end
+    if raid_artefacts then raid_artefacts.actor_on_item_take(item) end
+end
+
+-- INJECTORS
+
+function Injector(data)
+    if not IIsHost() then return end
+    local id = CoopManager:RpcSender():id()
+    raid.injectors[id] = raid.injectors[id] or {}
+    raid.injectors[id][data.tier] = true
+end
+
+local function injector_use(item)
+    local tier = tonumber(item:section():match("^raid_injector_(%d+)"))
+    if not tier then return end
+    if IIsHost() then
+        Injector({ tier = tier })
+    else
+        OnICustomScriptAction("MPMain_GRA_patches", "Injector", ISerialize({ tier = tier }), true, 0)
+    end
+end
+
+-- ANABIOTIC
+
+-- the stock drug cuts the raid's time: it counts only when every player who still plays has taken one; for one taker it is only the engine's cover from an emission
+function Anabiotic()
+    if not IIsHost() then return end
+    raid.anabiotic[CoopManager:RpcSender():id()] = true
+    AnabioticQuorum()
+end
+
+-- also asked whenever a member drops out: the ones left may all have taken one already
+function AnabioticQuorum()
+    if raid.phase ~= "raid" then return end
+    local playing
+    for id, state in pairs(raid.members) do
+        if state == "alive" then
+            if not raid.anabiotic[id] then return end
+            playing = true
+        end
+    end
+    if not playing then return end
+    raid.anabiotic = {}
+    CoopManager:rpc_all("MPMain_GRA_patches", "OnAnabiotic", "")
+end
+
+function OnAnabiotic()
+    raid_main.actor_on_item_use(nil, "drug_anabiotic")
+end
+
+function AnabioticUse(_, section)
+    if section ~= "drug_anabiotic" then return end
+    if IIsHost() then
+        Anabiotic()
+    else
+        OnICustomScriptAction("MPMain_GRA_patches", "Anabiotic", "", true, 0)
+    end
+end
+
+-- TASKS
+
+function RadioFrequency(data)
+    if not IIsHost() then return end
+    frequencies[CoopManager:RpcSender():id()] = data.frequency
+end
+
+function Scouted(data)
+    if not IIsHost() then return end
+    if raid_tasks_scout then
+        for _, task in pairs(raid_tasks_main.raid_active_tasks) do
+            if task.smarts_t and task.smarts_t[data.id] == "active" then
+                task.smarts_t[data.id] = "scouted"
+                task.scouted = task.scouted + 1
+                raid_tasks_scout.unmark_smart(data.id)
+            end
+        end
+    end
+    if raid_tasks_dungeons and raid_tasks_scout_dunge then
+        for _, task in pairs(raid_tasks_dungeons.raid_dunge_active_tasks) do
+            if task.points and task.points[data.id] == "active" then
+                task.points[data.id] = "scouted"
+                task.scouted = task.scouted + 1
+                raid_tasks_scout_dunge.unmark_object(data.id)
+            end
+        end
+    end
+end
+
+function PlaceMines(data)
+    if not raid_tasks_deliveries then return end
+    if not IIsHost() or not raid_tasks_deliveries.get_mines_info(data.id) then return end
+    local mines = level.object_by_id(data.id)
+    if mines then IRunAs(CoopManager:RpcSender(), nil, raid_tasks_deliveries.func_mines, mines) end
+end
+
+-- a lab box loses its mark when anyone opens it: the stock check runs as him here, where the lab's boxes are known
+function LabBoxOpened()
+    if not raid_simulation_lab then return end
+    if not IIsHost() then return end
+    IRunAs(CoopManager:RpcSender(), nil, raid_simulation_lab.actor_on_menu_mode_changed, 4)
+end
+
+local function lab_box_opened(mode)
+    if mode == 4 and raid_simulation_lab.raid_restr_lab[level.name()] then
+        OnICustomScriptAction("MPMain_GRA_patches", "LabBoxOpened", "", true, 0)
+    end
+end
+
+-- ACHIEVEMENTS
+
+local function achievement_kill(squad, victim, killer)
+    local player = CoopManager:Players()[killer.id]
+    if not player or killer.id == AC_ID then return OLD_kill_callbacks.achievement(squad, victim, killer) end
+    IRpcToActor(player, "MPMain_GRA_patches", "OnAchievementKill", tostring(victim.id))
+end
+
+function OnAchievementKill(id)
+    if not raid_achievements then return end
+    local victim = alife_object(id)
+    if victim then OLD_kill_callbacks.achievement(nil, victim, alife():actor()) end
+end
+
+function OnRaidTaskCompleted(tier)
+    if not raid_achievements then return end
+    OLD_complete_raid_task(tier)
+end
+
+function CrowDeath(self, victim, killer)
+    if killer and killer:id() == db.actor:id()
+        and level.name() ~= raid_utils.raid_home_level and not xr_conditions.surge_started() then
+        local weapon = db.actor:active_item()
+        if not weapon or ini_sys:r_string_ex(weapon:section(), "kind") ~= "w_shotgun" then
+            raid_achievements.flag_achiev_2_ = true
+        end
+    end
+    return OLD_crow_death(self, victim, killer)
+end
+
+-- RAID REPORT
+
+local function raid_report_rank(who)
+    if not (who and (IsStalker(who) or IsMonster(who) or IsTrader(who))) then return "" end
+    return ranks.get_obj_rank_name(who)
+end
+
+function CaptureRaidReportStart()
+    if not raid_return_report then return end
+    local items = { captured = true }
+    db.actor:iterate_inventory(function(_, item) items[item:id()] = true end, db.actor)
+    raid_return_report.items_before_raid = items
+    raid_return_report.rank_before_raid = raid_utils.get_actor_rank_val()
+end
+
+local function count_raid_kill(victim, killer)
+    if raid.phase ~= "raid" or not killer or not IsPlayer(killer:id()) then return end
+    if not raid_utils.get_raid_sim(level.name(), true) then return end
+    local kind
+    if IsStalker(victim) then kind = "stalk"
+    elseif IsMonster(victim) then kind = "mutant"
+    else return end
+    local id = killer:id()
+    local kills = raid.kills[id] or {}
+    kills[kind] = (kills[kind] or 0) + 1
+    raid.kills[id] = kills
+end
+
+local function raid_report_record()
+    if IIsHost() then return raid end
+    return alife_storage_manager.get_state().gra_raid
+end
+
+local function report_kills()
+    local record = raid_report_record()
+    local kills = record and record.kills and record.kills[AC_ID]
+    raid_return_report.report_info.raid_kills_stalk = kills and kills.stalk or 0
+    raid_return_report.report_info.raid_kills_mutant = kills and kills.mutant or 0
+    return OLD_report_kills()
+end
+
+local function report_tasks()
+    local failed = raid_return_report.report_info.is_died and OLD_report_tasks() or ""
+    local record = raid_report_record()
+    local count = record and record.completed_tasks or 0
+    if count == 0 then return failed end
+    return failed .. "%c[255,208,208,208]" .. game.translate_string("st_raid_rr_number_completed_tasks") ..
+        " %c[255,255,240,215]" .. count .. "\\n"
+end
+
+local function has_raid_report_start()
+    return raid_return_report.rank_before_raid ~= 0 or next(raid_return_report.items_before_raid) ~= nil
+end
+
+function OnRaidReport(count)
+    if not raid_return_report then return end
+    if IIsHost() then return end
+    local record = raid_report_record()
+    if not record or not record.report_pending then return end
+    record.completed_tasks, record.report_pending = count, false
+    if not waiting_for_raid_report then return end
+    waiting_for_raid_report = false
+    OLD_compile_report()
+    raid_return_report.reset_data()
+end
+
+local raid_report_hooks = {
+    source_rank = raid_report_rank,
+    kills = report_kills,
+    tasks = report_tasks,
+    items = function()
+        if raid_return_report.report_info.is_died or has_raid_report_start() then return OLD_report_items() end
+        return ""
+    end,
+    rank = function()
+        if has_raid_report_start() then return OLD_report_rank() end
+        return ""
+    end,
+    count_kill = count_raid_kill,
+    complete_task = function(tier)
+        local players = CoopManager:Players()
+        for _, player in pairs(players) do
+            IRpcToActor(player, "MPMain_GRA_patches", "OnRaidTaskCompleted", tostring(tier))
+        end
+        for id in pairs(raid.arriving) do
+            if not players[id] then
+                raid.owed[id] = raid.owed[id] or {}
+                table.insert(raid.owed[id], { task_tier = tier })
+            end
+        end
+        if raid.phase == "raid" or raid.report_pending then raid.completed_tasks = raid.completed_tasks + 1 end
+    end,
+    send = function()
+        local record = raid_report_record()
+        if record and record.report_pending then
+            waiting_for_raid_report = true
+        else
+            OLD_send_report()
+        end
+    end,
+    compile = function()
+        if IIsHost() and raid.report_pending then
+            raid.report_pending = false
+            OnICustomScriptAction("MPMain_GRA_patches", "OnRaidReport", tostring(raid.completed_tasks), false, 0)
+        end
+        return OLD_compile_report()
+    end,
+}
+
+-- TRANSITIONS
+
+local request_local_death
+
+local function cancel_actor_transfer(id)
+    if not transfer_actor_id or transfer_actor_id ~= id then return end
+    transfer_actor_id = nil
+    travel_request = nil
+    raid.road_hours = nil
+    if raid.phase == "departing" then raid.phase = "home" end
+    -- the trip's timer was made as the traveller, under the traveller's key
+    RemoveTimeEvent("raid_delay_travel_e", MPMain_STOGETHER.TimerKey("raid_delay_travel_a", id))
+end
+
+local function request_level_transfer(pos, lvid, gvid, angles)
+    transfer_actor_id = db.actor:id()
+    angles = angles or VEC_ZERO
+    IRpcToActor(db.actor, "MPMain_Travel_STOGETHER", "OnRide", ISerialize({
+        x = pos.x, y = pos.y, z = pos.z, lvid = lvid, gvid = gvid,
+        ax = angles.x, ay = angles.y, az = angles.z,
+    }))
+end
+
+local function schedule_stock_travel(ev_id, ...)
+    -- Advance outbound travel time after the lobby releases the party.
+    if ev_id == "raid_time_forward_e" then return end
+    if ev_id == "raid_delay_travel_e" then transfer_actor_id = db.actor:id() end
+    return CreateTimeEvent(ev_id, ...)
+end
+
+local function road_travel_hours(level_name)
+    local sim = raid_utils.get_raid_sim(level_name)
+    return raid_utils.calc_travel_time(sim and sim.level_tier or 1)
+end
+
+local function advance_road_travel_time(hours)
+    level.change_game_time(0, hours, 0)
+    if raid_travel_manager then raid_travel_manager.weather_change() end
+end
+
+local function submit_raid_departure(data)
+    if IIsHost() then
+        RequestRaidDeparture(data)
+    else
+        OnICustomScriptAction("MPMain_GRA_patches", "RequestRaidDeparture", ISerialize(data), true, 0)
+    end
+end
+
+function RequestRaidDeparture(data)
+    if not raid_travel_manager then return end
+    if not IIsHost() or travel_request then return end
+    local dungeons = z_raid_item_travel_dungeons
+    if data.item and (not dungeons or dungeons.map_already_used) then return end
+    travel_request = { waiting = {}, departure = data }
+    raid.phase = "departing"
+    if grok_stashes_on_corpses and treasure_manager.flagConnection then grok_stashes_on_corpses.reset_the_counter() end
+    IRunAs(CoopManager:RpcSender(), nil, raid_travel_manager.raid_teleport, data.level)
+    if not transfer_actor_id then
+        travel_request = nil
+        raid.phase = "home"
+        return
+    end
+    raid.road_hours = road_travel_hours(data.level)
+end
+
+function ApplyOutboundTravelTime()
+    local hours = raid.road_hours
+    raid.road_hours = nil
+    if hours then advance_road_travel_time(hours) end
+end
+
+local function shelter_destination()
+    local ini = ini_file("plugins\\new_game_start_locations.ltx")
+    local function read(key) return tonumber(ini:r_string_ex("raid_new_game", key)) end
+    return vector():set(read("x"), read("y"), read("z")), read("lvid"), read("gvid")
+end
+
+local function request_shelter_transfer()
+    local pos, lvid, gvid = shelter_destination()
+    ChangeLevel(pos, lvid, gvid, VEC_ZERO)
+end
+
+function CancelRaidFromLobby()
+    if not IIsHost() or raid.phase ~= "staging" then return end
+    raid.phase = "home"
+    raid.members = {}
+    raid.injectors = {}
+    raid.anabiotic = {}
+    raid.graves = {}
+    raid.arriving = {}
+    raid.road_hours = nil
+    CoopManager:join_lock("", nil)
+    request_shelter_transfer()
+end
+
+local function submit_player_exit(lab_exit)
+    local data = { exit = lab_exit }
+    if IIsHost() then
+        ConfirmPlayerExit(data)
+    else
+        OnICustomScriptAction("MPMain_GRA_patches", "ConfirmPlayerExit", ISerialize(data), true, 0)
+    end
+end
+
+-- LAB TRANSITIONS
+
+local function near_lab_entrance(player, radius)
+    for _, route in pairs(raid_travel_restrictors_in_lab.entrance_restrictors_sett) do
+        local zone = route.is_active and route.id and level.object_by_id(route.id)
+        if zone and player:position():distance_to(zone:position()) <= radius then return true end
+    end
+    return false
+end
+
+local function party_at_lab_entrances()
+    local radius = get_console_cmd(2, "coop_transfer_radius")
+    for id, player in pairs(CoopManager:Players()) do
+        if player:alive() and not CoopManager:is_spectator(id) and not near_lab_entrance(player, radius) then return false end
+    end
+    return true
+end
+
+-- the restrictor's logic runs here as the player who stands in it, and its window opens on his screen
+local function make_lab_window_effect(effect)
+    return function()
+        local player = db.actor
+        if open_lab_windows[player:id()] then return end
+        for _, zone in pairs(db.zone_by_name) do
+            if zone:inside(player:position()) and zone:name():find(effect, 1, true) then
+                open_lab_windows[player:id()] = true
+                IRpcToActor(player, "MPMain_GRA_patches", "OpenLabWindow", ISerialize({ effect = effect, zone = zone:id() }))
+                return
+            end
+        end
+    end
+end
+
+function OpenLabWindow(data)
+    if not LAB_WINDOWS[data.effect] then return end
+    hide_hud_inventory()
+    LAB_WINDOWS[data.effect].window(data.zone)
+end
+
+function ReportLabWindowClosed()
+    if not IIsHost() then return end
+    open_lab_windows[CoopManager:RpcSender():id()] = nil
+end
+
+-- a player who climbed out of the lab by another exit than the party's comes out at his own
+function PlacePlayerAtLabExit(data)
+    if not raid_travel_restrictors_out_lab then return end
+    local out = raid_travel_restrictors_out_lab.exit_restrictors_sett[data.exit].get_out_lab
+    local pos = vector():set(out.pos.x, out.pos.y, out.pos.z)
+    local dir = vector():set(vec_sub(vector():set(out.look.x, out.look.y, out.look.z), pos):normalize())
+    db.actor:set_actor_position(pos)
+    db.actor:set_actor_direction(-dir:getH())
+end
+
+local function restore_lab_exit_position(player)
+    local exit = raid.lab_exits[player:id()]
+    if not exit then return end
+    raid.lab_exits[player:id()] = nil
+    IRpcToActor(player, "MPMain_GRA_patches", "PlacePlayerAtLabExit", ISerialize({ exit = exit }))
+end
+
+class "LabDescentPrompt" (CUIScriptWnd)
+function LabDescentPrompt:__init(text) super()
+    self.message_box = CUIMessageBoxEx()
+    self:Register(self.message_box, "msg_box")
+    local yes = function() self:Answer(true) end
+    local no = function() self:Answer(false) end
+    self:AddCallback("msg_box", ui_events.MESSAGE_BOX_OK_CLICKED, yes, self)
+    self:AddCallback("msg_box", ui_events.MESSAGE_BOX_YES_CLICKED, yes, self)
+    self:AddCallback("msg_box", ui_events.MESSAGE_BOX_CANCEL_CLICKED, no, self)
+    self:AddCallback("msg_box", ui_events.MESSAGE_BOX_NO_CLICKED, no, self)
+    self.message_box:InitMessageBox("message_box_yes_no")
+    self.message_box:ShowDialog(true)
+    self.message_box:SetText(text)
+end
+
+function LabDescentPrompt:Answer(ok)
+    lab_descent_prompt = nil
+    if IIsHost() then
+        AnswerLabDescent(ok)
+    else
+        OnICustomScriptAction("MPMain_GRA_patches", "AnswerLabDescent", tostring(ok), true, 0)
+    end
+end
+
+local function run_stock_lab_transfer(player, route, zone_id)
+    running_stock_lab_transfer = true
+    IRunAs(player, nil, LAB_WINDOWS[route].window, zone_id)
+    running_stock_lab_transfer = false
+end
+
+local function start_confirmed_lab_descent()
+    if next(travel_request.waiting) then return end
+    local traveller = CoopManager:Players()[travel_request.initiator_id]
+    run_stock_lab_transfer(traveller, "raid_in_lab_restrictor", travel_request.zone_id)
+    -- a route the traveller does not know or a blocked one starts no timers
+    if transfer_actor_id then return end
+    travel_request = nil
+    IRpcToActor(traveller, "MPMain_GRA_patches", "CloseLabDescentWindows", ISerialize({}))
+end
+
+local function cancel_lab_descent(refused_id)
+    travel_request = nil
+    CoopManager:rpc_all("MPMain_GRA_patches", "CloseLabDescentWindows", ISerialize({ refused = refused_id }))
+end
+
+local function remove_lab_descent_participant(id)
+    if not travel_request then return end
+    if travel_request.waiting[id] then
+        travel_request.waiting[id] = nil
+        start_confirmed_lab_descent()
+    elseif travel_request.initiator_id == id and not transfer_actor_id then
+        cancel_lab_descent()
+    end
+end
+
+local function close_lab_descent_prompt()
+    if not lab_descent_prompt then return end
+    lab_descent_prompt.message_box:HideDialog()
+    lab_descent_prompt = nil
+end
+
+function ShowLabDescentPrompt()
+    lab_descent_prompt = LabDescentPrompt(game.translate_string("st_raid_labs_in_lc_hint_msg"))
+end
+
+function AnswerLabDescent(accepted)
+    if not IIsHost() then return end
+    local id = CoopManager:RpcSender():id()
+    if not travel_request or not travel_request.waiting[id] then return end
+    if accepted then return remove_lab_descent_participant(id) end
+    cancel_lab_descent(id)
+end
+
+-- the trip is off: whoever walked into the exit goes back out of it, the others close their window and learn who refused
+function CloseLabDescentWindows(data)
+    if lab_entry_window then
+        local window = lab_entry_window
+        lab_entry_window = nil
+        window:OnMsgCancel()
+    end
+    close_lab_descent_prompt()
+    if data.refused then
+        actor_menu.set_msg(1, strformat(game.translate_string("st_gra_travel_refused"), CoopManager:name(data.refused)), 6)
+    end
+end
+
+-- a lab entrance confirmed by the player who stands in it: the other living players of the party confirm their own windows, then the host runs the stock trip as him
+function RequestLabDescent(data)
+    if not raid_travel_restrictors_in_lab then return end
+    if not IIsHost() then return end
+    local player = CoopManager:RpcSender()
+    local id = player:id()
+    if travel_request or transfer_actor_id or CoopManager:is_spectator(id) or not party_at_lab_entrances() then
+        IRpcToActor(player, "MPMain_GRA_patches", "CloseLabDescentWindows", ISerialize({}))
+        return
+    end
+    travel_request = { initiator_id = id, zone_id = data.zone, waiting = {} }
+    for other, member in pairs(CoopManager:Players()) do
+        if other ~= id and member:alive() and not CoopManager:is_spectator(other) then
+            travel_request.waiting[other] = true
+            IRpcToActor(member, "MPMain_GRA_patches", "ShowLabDescentPrompt", "")
+        end
+    end
+    start_confirmed_lab_descent()
+end
+
+-- Stock shows why a route is unavailable.
+local function confirm_lab_entry(self)
+    local route = raid_travel_restrictors_in_lab.entrance_restrictors_sett[self.restr_name]
+    if running_stock_lab_transfer or not (route.is_active and route.access_item and db.actor:object(route.access_item)) then
+        return LAB_WINDOWS.raid_in_lab_restrictor.ok(self)
+    end
+    lab_entry_window = self
+    local data = { zone = self.restr_id }
+    if IIsHost() then
+        RequestLabDescent(data)
+    else
+        OnICustomScriptAction("MPMain_GRA_patches", "RequestLabDescent", ISerialize(data), true, 0)
+    end
+end
+
+local function confirm_lab_exit(self)
+    if running_stock_lab_transfer or not raid_travel_restrictors_out_lab.exit_restrictors_sett[self.restr_name].is_active then
+        return LAB_WINDOWS.raid_out_lab_restrictor.ok(self)
+    end
+    submit_player_exit(self.restr_name)
+end
+
+local function cancel_lab_window(self, exit)
+    exit.cancel(self)
+    if running_stock_lab_transfer then return end
+    if IIsHost() then
+        ReportLabWindowClosed()
+    else
+        OnICustomScriptAction("MPMain_GRA_patches", "ReportLabWindowClosed", "", true, 0)
+    end
+end
+
+-- RAID EXITS
+
+local function confirm_return_to_shelter(window)
+    if not raid_travel_manager then return end
+    if local_outcome_raid_time or CoopManager:is_spectator(db.actor:id()) then return end
+    if raid_travel_manager.out_blacklisted_restr_t[window.name] then
+        actor_menu.set_msg(1, game.translate_string("st_route_unknown"), 5)
+        return window:OnMsgCancel()
+    end
+    local blocked = raid_simulation_dungeons and z_raid_item_travel_dungeons
+        and raid_simulation_dungeons.raid_sim_dunge[level.name()] and z_raid_item_travel_dungeons.nearest_restrictor_id
+    local blocked_exit = blocked and alife_object(blocked)
+    if blocked_exit and blocked_exit:name() == window.name then
+        actor_menu.set_msg(1, game.translate_string("st_raid_route_unavailable"), 5)
+        return window:OnMsgCancel()
+    end
+    local actor = db.actor
+    actor:hide_weapon()
+    local rad_hit = raid_utils.raid_get_rad_hit(road_travel_hours(level.name()))
+    local bleeding_hit = actor.bleeding / 1.7
+    local health = actor.health - rad_hit - bleeding_hit
+    raid_travel_manager.raid_rad_hit_damage = rad_hit
+    actor.radiation = 0
+    actor.bleeding = 999
+    arszi_psy.set_psy_health(1)
+    if health <= 0 and bleeding_hit <= 0.03 then
+        raid_travel_manager.flag_died_radiation_during_travel = true
+    elseif rad_hit >= 0.05 then
+        raid_travel_manager.flag_hit_radiation_during_travel = true
+    end
+    -- the way home kills outright, without a knockdown
+    if health <= 0 then return request_local_death() end
+    if raid_return_report then raid_return_report.end_raid() end
+    local_outcome_raid_time = raid_main.raid_timer
+    actor:set_health_ex(health)
+    submit_player_exit()
+end
+
+local function party_exit_status()
+    local someone_exited = false
+    for _, state in pairs(raid.members) do
+        if state == "alive" or state == "dying" then return false end
+        if state == "exited" then someone_exited = true end
+    end
+    return true, someone_exited
+end
+
+local function transfer_exited_party()
+    local ready, someone_exited = party_exit_status()
+    if not ready then
+        party_exit_pending = false
+        return true
+    end
+    -- the party leaves a lab by the exit one of its players took
+    for id, exit in pairs(raid.lab_exits) do
+        local player = CoopManager:Players()[id] or db.actor
+        run_stock_lab_transfer(player, "raid_out_lab_restrictor", raid_travel_restrictors_out_lab.exit_restrictors_sett[exit].id)
+        return true
+    end
+    if someone_exited then advance_road_travel_time(road_travel_hours(level.name())) end
+    request_shelter_transfer()
+    return true
+end
+
+local function schedule_party_exit_if_ready()
+    AnabioticQuorum()
+    if party_exit_pending or raid.phase ~= "raid" or raid.resuming or not party_exit_status() then return end
+    party_exit_pending = true
+    CreateTimeEvent("gra_raid", "go_home", 3, transfer_exited_party)
+end
+
+function EvacuationStatus(tsk, task_id)
+    local task = raid_tasks_main.raid_active_tasks[task_id]
+    if task and task.evac_id and task.evac_alive and not task.level_name then
+        if level.name() == raid_utils.raid_home_level then
+            raid_tasks_main.end_raid_task(task_id, "complete")
+        end
+        return
+    end
+    return OLD_evacuation_status(tsk, task_id)
+end
+
+-- the way home or out of a lab: whoever confirms the stock window leaves alone and waits as an observer for the others
+function ConfirmPlayerExit(data)
+    if not IIsHost() then return end
+    local player = CoopManager:RpcSender()
+    local id = player:id()
+    open_lab_windows[id] = nil
+    if raid.members[id] ~= "alive" then return end
+    if not data.exit then
+        for _, task in pairs(raid_tasks_main.raid_active_tasks) do
+            local npc = task.level_name and task.evac_alive and task.evac_id and task.evac_squad_id and level.object_by_id(task.evac_id)
+            if npc and npc:alive() and npc:has_info("npcx_is_companion") then
+                local distance = npc:position():distance_to(player:position())
+                if distance < 30 then
+                    local squad = alife_object(task.evac_squad_id)
+                    if squad and squad.commander_id then
+                        task.distance_to_evacuation = distance
+                        task.level_name = nil
+                        task.start_time = nil
+                        -- The evacuee has arrived when the party reaches the shelter. Keep its binder from spawning just for cleanup.
+                        alife():set_switch_online(squad.id, false)
+                        TeleportSquad(squad, shelter_destination())
+                    end
+                end
+            end
+        end
+    end
+    raid.members[id] = "exited"
+    raid.lab_exits[id] = data.exit
+    CoopManager:set_spectator(id, true)
+    CoopManager:rpc_all("MPMain_GRA_patches", "OnPlayerExited", ISerialize({ id = id, lab = data.exit ~= nil }))
+    remove_lab_descent_participant(id)
+    schedule_party_exit_if_ready()
+end
+
+function OnPlayerExited(data)
+    local text = data.lab and "st_gra_lab_exited" or "st_gra_raid_exited"
+    if data.id == AC_ID then
+        lab_entry_window = nil
+        close_lab_descent_prompt()
+        actor_menu.set_msg(1, game.translate_string(text), 6)
+    else
+        actor_menu.set_msg(1, strformat(game.translate_string(text .. "_other"), CoopManager:name(data.id)), 6)
+    end
+end
+
+local function on_transfer_status(reason, names, destination)
+    -- a trip that is busy, refused or cancelled does not happen
+    if reason >= 2 and reason <= 4 then
+        -- busy and refused answer the host's own ask: another player's armed trip goes on
+        if reason == 4 or transfer_actor_id == AC_ID then
+            travel_request = nil
+            cancel_actor_transfer(transfer_actor_id)
+        end
+        if party_exit_pending then
+            party_exit_pending = false
+            schedule_party_exit_if_ready()
+        end
+    end
+    return OLD_transfer_status(reason, names, destination)
+end
+
+-- DEATHS
+
+local function all_deaths_resolved()
+    for _, state in pairs(raid.members) do
+        if state == "dying" then return false end
+    end
+    return true
+end
+
+request_local_death = function()
+    if local_outcome_raid_time or CoopManager:is_spectator(db.actor:id()) then return end
+    local_outcome_raid_time = raid_main.raid_timer
+    if IIsHost() then
+        RequestPlayerDeath()
+    else
+        OnICustomScriptAction("MPMain_GRA_patches", "RequestPlayerDeath", "", true, 0)
+    end
+end
+
+local function begin_player_death(id)
+    local player = CoopManager:Players()[id]
+    local home = level.name() == raid_utils.raid_home_level
+    if raid.members[id] ~= (not home and "alive" or nil) then return end
+    raid.members[id] = "dying"
+    open_lab_windows[id] = nil
+    if not home then CoopManager:set_spectator(id, true) end
+    IRpcToActor(player, "MPMain_GRA_patches", "RollDeathSurvival", "")
+    remove_lab_descent_participant(id)
+end
+
+function RequestPlayerDeath()
+    if not IIsHost() then return end
+    begin_player_death(CoopManager:RpcSender():id())
+end
+
+local function on_actor_before_death(_, flags)
+    flags.ret_value = false
+    if stock_death_outcome then return end
+    death_callback_seen = true
+    request_local_death()
+end
+
+function RollDeathSurvival()
+    lab_entry_window = nil
+    close_lab_descent_prompt()
+    local_outcome_raid_time = local_outcome_raid_time or raid_main.raid_timer
+    local lucky = level.name() ~= raid_utils.raid_home_level
+        and local_outcome_raid_time <= 0 and raid_utils.calc_survive_chance() >= math.random(1, 100)
+    if IIsHost() then
+        ResolveDeathRoll({ lucky = lucky })
+    else
+        OnICustomScriptAction("MPMain_GRA_patches", "ResolveDeathRoll", ISerialize({ lucky = lucky }), true, 0)
+    end
+end
+
+function ResolveDeathRoll(data)
+    if not IIsHost() then return end
+    local player = CoopManager:RpcSender()
+    local id = player:id()
+    if raid.members[id] ~= "dying" then return end
+    if data.lucky or level.name() == raid_utils.raid_home_level then
+        IRpcToActor(player, "MPMain_GRA_patches", "ApplyDeathOutcome", ISerialize(data))
+        return
+    end
+    local position, level_vertex, game_vertex = player:position(), player:level_vertex_id(), player:game_vertex_id()
+    local quest_items = {}
+    for _, task in pairs(raid_tasks_main.raid_active_tasks) do
+        local item = task.item_id and alife_object(task.item_id)
+        if item and item.parent_id == id then quest_items[#quest_items + 1] = item.id end
+    end
+    local grave
+    local grave_section = ini_sys:section_exist("placeable_grave1") and "raid_grave" or (#quest_items > 0 and "inv_backpack")
+    if grave_section then
+        grave = alife_create(grave_section, position, level_vertex, game_vertex).id
+        raid.graves[#raid.graves + 1] = grave
+    end
+    local backpack
+    if raid_main.IsRaidLiteMode() then
+        backpack = alife_create("inv_backpack", position, level_vertex, game_vertex).id
+        raid.backpacks[id] = backpack
+        level.map_add_object_spot_ser(backpack, "treasure",
+            strformat(game.translate_string("st_itm_stash_of_character"), player:character_name()))
+    end
+    -- the task items go into the grave once it is in the world, the frame after it is created or later
+    local moved = {}
+    CreateTimeEvent("gra_grave", id, 0, function()
+        local dying = CoopManager:Players()[id]
+        if not dying or raid.members[id] ~= "dying" then return true end
+        local box = grave and level.object_by_id(grave)
+        if grave and not box then return false end
+        for _, item_id in ipairs(quest_items) do
+            local item = alife_object(item_id)
+            if item and item.parent_id == id then
+                local object = level.object_by_id(item_id)
+                if object and not moved[item_id] then
+                    dying:transfer_item(object, box)
+                    moved[item_id] = true
+                end
+                return false
+            end
+        end
+        IRpcToActor(dying, "MPMain_GRA_patches", "ApplyDeathOutcome",
+            ISerialize({ lucky = false, backpack = backpack, quest_items = quest_items }))
+        return true
+    end)
+end
+
+local function report_death_outcome(data)
+    if not data.missed_penalty_applied then
+        if level.name() == raid_utils.raid_home_level then local_outcome_raid_time = nil end
+        death_callback_seen = false
+    end
+    if IIsHost() then
+        ConfirmDeathOutcome(data)
+    else
+        OnICustomScriptAction("MPMain_GRA_patches", "ConfirmDeathOutcome", ISerialize(data), true, 0)
+    end
+end
+
+local function apply_stock_death(data)
+    if data.backpack and not level.object_by_id(data.backpack) then return false end
+    for _, id in ipairs(data.quest_items or {}) do
+        local item = level.object_by_id(id)
+        local owner = item and item:parent()
+        if owner and owner:id() == db.actor:id() then return false end
+    end
+    stock_death_outcome = data
+    local home = level.name() == raid_utils.raid_home_level
+    local flags = { ret_value = false }
+    if not death_callback_seen then SendScriptCallback("actor_on_before_death", 65535, flags) end
+    if raid_return_report and not home then
+        if data.lucky then raid_return_report.end_raid()
+        else raid_return_report.actor_on_before_death(65535, flags) end
+    end
+    -- The roll happened before the host moved quest items. GRA applies the personal losses and recovery.
+    data.item_actions = {}
+    raid_main.was_already_dying = data.lucky
+    raid_main.actor_on_before_death(65535, flags)
+    for _, action in ipairs(data.item_actions) do action(data.backpack) end
+    raid_main.was_already_dying = false
+    stock_death_outcome = nil
+    if not home then
+        level.enable_input()
+        level.show_weapon(true)
+        show_indicators(true)
+        level.remove_all_effectors()
+        report_death_outcome({ lucky = data.lucky })
+    elseif data.missed then
+        report_death_outcome({ missed_penalty_applied = true })
+    end
+    return true
+end
+
+function ApplyDeathOutcome(data)
+    local_outcome_raid_time = local_outcome_raid_time or raid_main.raid_timer
+    if not apply_stock_death(data) then CreateTimeEvent("gra_raid", "death_backpack", 0, apply_stock_death, data) end
+end
+
+function ConfirmDeathOutcome(data)
+    if not IIsHost() then return end
+    local id = CoopManager:RpcSender():id()
+    if raid.members[id] ~= "dying" then return end
+    if level.name() == raid_utils.raid_home_level then
+        if data.missed_penalty_applied then raid.results[id] = nil
+        else raid.members[id] = nil end
+        return
+    end
+    raid.members[id] = data.lucky and "lucky" or "dead"
+    raid.backpacks[id] = nil
+    schedule_party_exit_if_ready()
+end
+
+-- the stock death of the light mode: a fifth of what is not in the slots goes into the backpack, the rest is lost with the slots' share on the player's machine
+local function fill_missed_raid_backpack(player, backpack)
+    local slots = IRunAs(player, nil, raid_utils.get_equipped_items_for_death or raid_utils.get_equipped_items_with_belt)
+    local equipped = raid_return_report and IRunAs(player, nil, raid_utils.get_equipped_items)
+    local carried = {}
+    player:iterate_inventory(function(_, item)
+        local section = item:section()
+        local id = item:id()
+        local utility = section:find("device_pda_") or section == "bolt" or section == "bolt_bullet"
+        if not slots[id] and not (utility and (not equipped or equipped[id]))
+            and not section:find("cash") and math.random(1, 100) <= 20 then
+            carried[#carried + 1] = item:id()
+        end
+    end, player)
+    local objects = alife_storage_manager.get_state().se_object
+    for _, item_id in ipairs(carried) do
+        local moved = CoopManager:move_to_box(item_id, backpack)
+        if moved ~= 65535 and objects and objects[item_id] then
+            objects[moved], objects[item_id] = objects[item_id], nil
+        end
+    end
+end
+
+local function apply_missed_raid_penalty(player)
+    if level.name() ~= raid_utils.raid_home_level then return end
+    local id = player:id()
+    if not raid.results[id] or raid.members[id] == "dying" then return end
+    raid.members[id] = "dying"
+    local backpack = raid.backpacks[id]
+    raid.backpacks[id] = nil
+    if backpack then fill_missed_raid_backpack(player, backpack) end
+    IRpcToActor(player, "MPMain_GRA_patches", "ApplyDeathOutcome", ISerialize({ lucky = false, missed = true }))
+end
+
+local function settle_deaths_before_transfer(returning_home)
+    local someone_died, someone_survived = false, false
+    for id, state in pairs(raid.members) do
+        if state == "left" then
+            state = "dead"
+            raid.members[id], raid.results[id] = state, true
+        end
+        if state == "dead" then someone_died = true end
+        if state == "alive" or state == "lucky" or state == "exited" then someone_survived = true end
+    end
+    for id, spot in pairs(raid.left) do
+        local backpack = alife_create("inv_backpack", vector():set(spot.x, spot.y, spot.z), spot.lvid, spot.gvid)
+        level.map_add_object_spot_ser(backpack.id, "treasure", strformat(game.translate_string("st_itm_stash_of_character"), spot.name))
+        raid.backpacks[id] = backpack.id
+    end
+    raid.left = {}
+    if returning_home and not someone_survived then raid_tasks_main.set_all_tasks_to("fail", level.name()) end
+    for _, grave_id in ipairs(raid.graves) do
+        for task_id, task in pairs(raid_tasks_main.raid_active_tasks) do
+            local item = task.item_id and alife_object(task.item_id)
+            if item and item.parent_id == grave_id then raid_tasks_main.end_raid_task(task_id, "fail") end
+        end
+        local grave = alife_object(grave_id)
+        if grave then alife_release(grave) end
+    end
+    raid.graves = {}
+    return someone_died
+end
+
+-- AFTER-DEATH SAVES
+
+local function remove_pre_death_saves()
+    local uid = alife_storage_manager.get_state().raid_save_uid
+    local fs = getFS()
+    local list = fs:file_list_open_ex("$game_saves$", bit_or(FS.FS_ListFiles, FS.FS_RootOnly), "*.scoc")
+    for i = 0, list:Size() - 1 do
+        local name = list:GetAt(i):NameFull():sub(0, -6):lower()
+        local file = not name:find("after_death") and io.open(fs:update_path("$game_saves$", "") .. name .. ".scoc", "rb")
+        if file then
+            local data = file:read("*all")
+            file:close()
+            local decoded = data and alife_storage_manager.decode(data)
+            if uid and decoded and decoded.raid_save_uid == uid then ui_load_dialog.delete_save_game(name) end
+        end
+    end
+end
+
+-- a refused save never reports back, so it is asked for again until it does
+local function ask_after_death_save()
+    if not after_death then return true end
+    raid_save_manager.allow_save = false
+    exec_console_cmd("save " .. after_death)
+    ResetTimeEvent("gra_after_death", "ask", 10)
+    return false
+end
+
+local function on_after_death_save_completed(name)
+    if not after_death or not name:lower():find(after_death:lower(), 1, true) then return end
+    after_death = nil
+    RemoveTimeEvent("gra_after_death", "ask")
+    remove_pre_death_saves()
+end
+
+-- RAID LIFECYCLE
+
+local function queue_raid_squad(population, smarts, faction, tier, group, mutant)
+    local limits = raid_simulation.rank_limit_t[faction]
+    tier = math.max(limits[1], math.min(limits[2], tier))
+    local section = mutant and ("raid_simulation_" .. faction .. "_" .. tier) or ("raid_" .. faction .. "_sim_squad_" .. tier)
+    if mutant then
+        local night = level.get_time_hours() >= 22 or level.get_time_hours() < 4
+        if math.random(1, 100) <= (night and 30 or 15) then
+            local higher = "raid_simulation_" .. faction .. "_" .. (tier + 1)
+            if ini_sys:section_exist(higher) then section = higher end
+        end
+    end
+    local chance = mutant and (has_alife_info("raid_event_psionic_storm") and raid_events_functors.extra_chance_idle_squad_mutants or 0)
+        or (has_alife_info("raid_event_rad_wind") and raid_events_functors.extra_chance_idle_squad_stalkers_1)
+        or (has_alife_info("raid_event_rad_hurricane") and raid_events_functors.extra_chance_idle_squad_stalkers_2) or 0
+    local idle = math.random(1, 100) < chance
+    if not idle and group and group.idle > 0 then
+        idle = true
+        group.idle = group.idle - 1
+    end
+    if not ini_sys:section_exist(section) then return end
+    local comm = mutant and "monster" or ini_sys:r_string_ex(section, "faction")
+    local smart = raid_utils.find_viable_smart(smarts, comm, nil, true, idle or nil)
+    if not smart then return end
+    local running = math.random(1, 100) <= (mutant and raid_tables.chance_running_state_mutants or raid_tables.chance_running_state_stalkers)
+    local times = idle and raid_tables.long_idle_time or raid_tables.short_idle_time
+    population.requests[#population.requests + 1] = {
+        smart_id = smart.id, section = section, running = running, idle = idle and not running,
+        idle_time = running and 0 or math.random(times.min, times.max), mutant = mutant,
+    }
+    smarts[smart.id] = nil
+end
+
+local function queue_raid_population(level_name)
+    if not raid_utils.level_exist(level_name) then return end
+    local config = raid_simulation.raid_sim_t[level_name]
+    if not config then return end
+    local squads = dup_table(config)
+    local smarts = raid_utils.find_random_smart(level_name, true, "all")
+    if not smarts then return end
+    for id in pairs(smarts) do
+        local smart = alife_object(id)
+        if smart and CoopManager:nearest_player_obj(smart.position):position():distance_to(smart.position) < 100 then
+            smarts[id] = nil
+        end
+    end
+    local population = { level = level_name, requests = {}, next = 1, tracked = {} }
+    for faction, tiers in pairs(squads.stalkers) do
+        if faction ~= "random" then
+            for _, group in pairs(tiers) do
+                group.spawn_num = raid_utils.get_count_squads_after_multi(group.min + math.random() * (group.max - group.min))
+            end
+        end
+    end
+    for faction, tiers in pairs(squads.stalkers) do
+        if faction ~= "random" then
+            for tier, group in pairs(tiers) do
+                for i = 1, group.spawn_num do queue_raid_squad(population, smarts, faction, tier, group, false) end
+            end
+        end
+    end
+    for i = 1, raid_utils.get_count_squads_after_multi(squads.stalkers.random.num) do
+        local choices = squads.stalkers.random.squads
+        local faction = choices[math.random(1, #choices)]
+        if faction ~= "none" then queue_raid_squad(population, smarts, faction, squads.level_tier, nil, false) end
+    end
+    local mutants = squads.mutants[math.random(1, #squads.mutants)]
+    for _, group in pairs(mutants) do
+        group.spawn_num = raid_utils.get_count_squads_after_multi(group.min + math.random() * (group.max - group.min))
+    end
+    for faction, group in pairs(mutants) do
+        for i = 1, group.spawn_num do queue_raid_squad(population, smarts, faction, squads.level_tier, group, true) end
+    end
+    raid.population = population
+end
+
+local function spawn_raid_population()
+    local population = raid.population
+    if not population then return end
+    if population.level ~= level.name() then raid.population = nil return end
+    local request = population.requests[population.next]
+    if not request then
+        local tracked = {}
+        for _, id in pairs(population.tracked) do
+            if alife_object(id) then tracked[#tracked + 1] = id end
+        end
+        if #tracked > 0 then raid_tasks_main_sudden.raid_squad_track_id = tracked[math.random(1, #tracked)] end
+        raid.population = nil
+        if raid.phase == "home" then StartRaid() end
+        return
+    end
+    population.next = population.next + 1
+    local squad = raid_simulation.spawn_raid_sim_squad(request.smart_id, request.section)
+    if not squad then return end
+    if request.running then raid_simulation.set_running_state(squad) end
+    squad.idle_time = request.idle_time
+    raid_simulation.raid_squads_t[squad.id] = request.idle_time
+    if request.idle then
+        for i = 1, 4 do squad:specific_update(request.smart_id) end
+    end
+    if not request.mutant and (request.section:find("stalker") or request.section:find("duty") or request.section:find("freedom")
+        or request.section:find("csky") or request.section:find("ecolog")) then
+        population.tracked[request.section] = squad.id
+    end
+end
+
+function IsLobbyParticipant(id)
+    local state = raid.members[id]
+    return state == nil or state == "alive" or state == "left"
+end
+
+function StartRaid()
+    if raid.population then return end
+    if raid.resuming then
+        raid.resuming = nil
+        schedule_party_exit_if_ready()
+        return raid_main.raid_timer
+    end
+    raid.phase = "raid"
+    party_exit_pending = false
+    raid.members = {}
+    raid.graves = {}
+    raid.arriving = {}
+    raid.kills = {}
+    raid.completed_tasks = 0
+    raid.report_pending = nil
+    local seconds = 0
+    for id, player in pairs(CoopManager:Players()) do
+        raid.members[id] = "alive"
+        seconds = math.max(seconds, IRunAs(player, nil, raid_utils.calc_raid_time))
+    end
+    CoopManager:join_lock(game.translate_string("st_gra_raid_locked"), raid.members)
+    return seconds
+end
+
+local function restore_raid_spectator(id)
+    local state = level.name() ~= raid_utils.raid_home_level and raid.members[id]
+    CoopManager:set_spectator(id, state == "dead" or state == "lucky" or state == "dying" or state == "exited")
+end
+
+function OnPlayerMapReady()
+    if not IIsHost() then return end
+    local player = CoopManager:RpcSender()
+    local id = player:id()
+    restore_raid_spectator(id)
+    restore_lab_exit_position(player)
+    MPMain_GRA_lobby.Arrived()
+    -- the rewards of a raid that ended while the player was away, now that the player's game shows news
+    for _, reward in ipairs(raid.owed[id] or {}) do
+        if reward.task_tier then
+            IRpcToActor(player, "MPMain_GRA_patches", "OnRaidTaskCompleted", tostring(reward.task_tier))
+        else
+            if reward.money then player:give_money(reward.money) end
+            if reward.rank then IRunAs(player, nil, game_statistics.increment_rank, reward.rank) end
+            IRunAs(player, nil, OLD_reward_news, reward.typ, reward.money, reward.items, reward.rank, reward.goodwill, reward.comm, reward.penalty)
+        end
+    end
+    raid.owed[id] = nil
+    raid.arriving[id] = nil
+    apply_missed_raid_penalty(player)
+    if raid.phase == "home" and raid.report_pending == false then
+        IRpcToActor(player, "MPMain_GRA_patches", "OnRaidReport", tostring(raid.completed_tasks))
+    end
+end
+
+local function task_update(self)
+    if raid.phase == "staging" or raid.population then return end
+    for id in pairs(raid.arriving) do
+        if CoopManager:Players()[id] then return end
+    end
+    if waiting_for_raid_report then
+        waiting_for_raid_report = false
+        OLD_send_report()
+    end
+    return OLD_task_update(self)
+end
+
+local function on_map_ready()
+    if IIsHost() then
+        if level.name() ~= raid_utils.raid_home_level and level.name() ~= "fake_start" and raid.phase == "home" then
+            CaptureRaidReportStart()
+            StartRaid()
+        end
+        for id in pairs(CoopManager:Players()) do restore_raid_spectator(id) end
+        restore_lab_exit_position(db.actor)
+        MPMain_GRA_lobby.Arrive()
+        schedule_party_exit_if_ready()
+    else
+        MPMain_GRA_lobby.Arrive()
+        OnICustomScriptAction("MPMain_GRA_patches", "OnPlayerMapReady", "", true, 0)
+    end
+end
+
+local function on_level_changing(destination)
+    raid.population = nil
+    if raid.phase == "departing" then
+        local departure = travel_request and travel_request.departure
+        if departure and departure.item and departure.level == destination then
+            local dungeons = z_raid_item_travel_dungeons
+            dungeons.map_already_used, dungeons.map_used_id, dungeons.map_used_typ = true, departure.item, departure.typ
+            dungeons.level_name_dunge, dungeons.type_dungeon = destination, departure.typ
+        end
+        raid.phase = "staging"
+        return
+    end
+    if raid.phase ~= "raid" then return end
+    local returning_home = destination == raid_utils.raid_home_level
+    local someone_died = settle_deaths_before_transfer(returning_home)
+    if not returning_home then
+        raid.resuming = true
+        local party_exit = raid.lab_exits[transfer_actor_id]
+        for id, exit in pairs(raid.lab_exits) do
+            if raid.members[id] == "exited" then raid.members[id] = "alive" end
+            if exit == party_exit then raid.lab_exits[id] = nil end
+        end
+        return
+    end
+    raid.arriving = {}
+    local players = CoopManager:Players()
+    for id in pairs(raid.members) do
+        if id ~= 0 and players[id] then raid.arriving[id] = true end
+    end
+    if raid.members[0] == "dead" then raid.host_lost = true end
+    if raid_save_manager and someone_died and raid_main.IsRaidMode() then raid_save_manager.really_died() end
+    raid.report_pending = raid_return_report and true
+    raid.phase = "home"
+    raid.members = {}
+    raid.injectors = {}
+    raid.anabiotic = {}
+    raid.lab_exits = {}
+    party_exit_pending = false
+    CoopManager:join_lock("", nil)
+end
+
+local function on_player_left(id)
+    cancel_actor_transfer(id)
+    remove_lab_descent_participant(id)
+    frequencies[id] = nil
+    if MPMain_Travel_STOGETHER.leaving then return end
+    if raid.phase ~= "raid" then
+        raid.members[id] = nil
+        return
+    end
+    local state = raid.members[id]
+    if state == "alive" or state == "dying" or state == "exited" and raid.lab_exits[id] then
+        raid.members[id] = state == "dying" and "dead" or "left"
+        if state == "dying" then raid.results[id] = true end
+        if raid_main.IsRaidLiteMode() and not raid.backpacks[id] then
+            local here = alife_object(id)
+            raid.left[id] = { x = here.position.x, y = here.position.y, z = here.position.z,
+                lvid = here.m_level_vertex_id, gvid = here.m_game_vertex_id, name = CoopManager:name(id) }
+        end
+    end
+    schedule_party_exit_if_ready()
+end
+
+local function on_player_joined(id)
+    if raid.phase == "raid" and raid.members[id] == "left" then
+        raid.members[id] = raid.lab_exits[id] and "exited" or "alive"
+        raid.left[id] = nil
+        if party_exit_pending and raid.members[id] == "alive" then
+            party_exit_pending = false
+            RemoveTimeEvent("gra_raid", "go_home")
+            level.coop_transfer_cancel()
+        end
+    end
+    restore_raid_spectator(id)
+end
+
+local function load_state(data)
+    raid = data.gra_raid or new_raid()
+    raid.kills = raid.kills or {}
+    raid.completed_tasks = raid.completed_tasks or 0
+    party_exit_pending = false
+    if raid.phase == "departing" then
+        raid.phase = "home"
+        local dungeons = z_raid_item_travel_dungeons
+        if dungeons and dungeons.map_used_id then
+            dungeons.map_already_used, dungeons.map_used_id, dungeons.map_used_typ = nil, nil, nil
+            dungeons.reset_settings()
+        end
+    elseif raid.phase == "staging" then
+        MPMain_GRA_lobby.Open()
+    elseif raid.phase == "raid" then
+        if raid.resuming then MPMain_GRA_lobby.Open(true) end
+        for id, state in pairs(raid.members) do
+            if id ~= 0 and state == "alive" then raid.members[id] = "left" end
+            if state == "dying" then raid.members[id] = "dead" end
+        end
+        CoopManager:join_lock(game.translate_string("st_gra_raid_locked"), raid.members)
+    end
+    if raid.phase == "home" then raid.members = {} end
+    if raid.phase ~= "raid" then CoopManager:join_lock("", nil) end
+end
+
+local function net_destroy()
+    raid = new_raid()
+    party_exit_pending = false
+    frequencies = {}
+    transfer_actor_id = nil
+    travel_request, lab_entry_window, lab_descent_prompt = nil, nil, nil
+    open_lab_windows, matrix_droppers = {}, {}
+    stock_death_outcome, local_outcome_raid_time, death_callback_seen = nil, nil, false
+    next_tick = 0
+    after_death = nil
+    waiting_for_raid_report = false
+    if IIsHost() then CoopManager:join_lock("", nil) end
+end
+
+-- the raid's clock counts on every machine, shown or not: a spectator's, a dead host's, one whose HUD is gone
+local function raid_tick()
+    local now, map = time_global(), level.name()
+    if now < next_tick then return end
+    next_tick = now + 1000
+    if raid.population or map == raid_utils.raid_home_level or map == "fake_start" or Check_UI("GRALobby") then return end
+    raid_main.raid_timer = math.max(0, raid_main.raid_timer - 1)
+    if raid_main.raid_timer == 0 then request_local_death() end
+end
+
+-- ARTEFACTS
+
+function OnArtEffects(data)
+    if not raid_artefacts then return end
+    if IIsHost() then return end
+    raid_artefacts.raid_launch_art_effects(data.group, data.id)
+end
+
+function PsiUpgrade(data)
+    if not raid_psi_emitter_gui then return end
+    if not IIsHost() then return end
+    local selected = level.object_by_id(data.id)
+    if not selected then return end
+    local window = {
+        craft_allow_r = true,
+        craft_item = { { data.id } },
+        CC = { inventory = { GetCell_Selected = function() return selected end } },
+        btn_craft = { Enable = NOP },
+        ShowComponents = NOP,
+        ListInventory = NOP,
+    }
+    IRunAs(CoopManager:RpcSender(), nil, raid_psi_emitter_gui.RaidPsiEmUpgrade.Upgrade, window)
+end
+
+function OnSuperSurge()
+    if not raid_super_surge_manager then return end
+    if IIsHost() then return end
+    raid_super_surge_manager.start_super_surge()
+end
+
+-- a saved wave comes back without its particle object, and both the update and the end of the surge call it
+function drop_stale_waves()
+    for id, wave in pairs(raid_super_surge_manager.blowout_waves) do
+        if not wave.effect or not wave.effect.playing then raid_super_surge_manager.blowout_waves[id] = nil end
+    end
+end
+
+function end_super_surge()
+    drop_stale_waves()
+    OLD_end_super_surge()
+end
+
+local function matrix_dropped(player, item)
+    if item:section():find("^item_raid_art_matrix_") then matrix_droppers[item:id()] = player:id() end
+end
+
+local function own_matrix_dropped(item)
+    matrix_dropped(db.actor, item)
+end
+
+function ShowIntro()
+    if not intro_screen_gamestart then return end
+    intro_screen_gamestart.on_level_travel()
+    intro_screen_gamestart.ShowIntroText()
+end
+
+function Patch()
+    MPMain_GRA_lobby.Patch()
+    if IIsHost() and raid_simulation then
+        raid_simulation.raid_start_spawn = queue_raid_population
+        RegisterScriptCallback("actor_on_update", spawn_raid_population)
+        RegisterScriptCallback("coop_paused_frame", spawn_raid_population)
+    end
+    -- shelter
+    for name in pairs(OLD_windows) do
+        xr_effects[name] = function()
+            if not IIsHost() then return end
+            local state = shelter_state()
+            state.window = name
+            IRpcToActor(db.actor, "MPMain_GRA_patches", "OpenWindow", ISerialize(state))
+        end
+    end
+    raid_main.HI = function(info)
+        if info == INSURANCE then return alife_storage_manager.get_state().gra_insurance end
+        return has_alife_info(info)
+    end
+    if raid_notebook_gui then
+        raid_notebook_gui.HI = raid_main.HI
+        raid_notebook_gui.GI = function(info)
+            if info == INSURANCE then
+                alife_storage_manager.get_state().gra_insurance = true
+            else
+                give_info(info)
+            end
+        end
+    end
+    if raid_pda_map_info then raid_pda_map_info.has_alife_info = raid_main.HI end
+    raid_main.DI = function(info)
+        if info == INSURANCE then
+            local state = alife_storage_manager.get_state()
+            if stock_death_outcome then
+                -- Lite mode checks insurance in the deferred equipment transfer.
+                table.insert(stock_death_outcome.item_actions, function() state.gra_insurance = nil end)
+            else
+                state.gra_insurance = nil
+            end
+        else
+            disable_info(info)
+        end
+    end
+    if IIsHost() then
+        for _, change in ipairs(SHELTER_CHANGES) do
+            if change.owner then
+                change.owner[change.name] = function(...)
+                    local result = change.original(...)
+                    CoopManager:rpc_all("MPMain_GRA_patches", "OnShelterState", ISerialize(shelter_state()))
+                    return result
+                end
+            end
+        end
+        RegisterScriptCallback("coop_actor_on_item_take", peer_item_take)
+        -- the map's picked level is each player's own
+        if raid_map_gui then
+            local picked = {}
+            local module = getmetatable(raid_map_gui)
+            raid_map_gui.picked_map = nil
+            setmetatable(raid_map_gui, {
+                __index = function(_, key)
+                    if key == "picked_map" then return picked[CoopManager:RpcSender():id()] or "nil" end
+                    return module.__index[key]
+                end,
+                __newindex = function(map, key, value)
+                    if key == "picked_map" then
+                        picked[CoopManager:RpcSender():id()] = value
+                    else
+                        rawset(map, key, value)
+                    end
+                end,
+            })
+        end
+    else
+        for _, change in ipairs(SHELTER_CHANGES) do
+            if change.owner and change.own_goodwill then
+                change.owner[change.name] = function(...)
+                    local before = {}
+                    for comm, row in pairs(raid_tasks_main.raid_tasks_t) do before[comm] = row.goodwill end
+                    change.original(...)
+                    for comm, row in pairs(raid_tasks_main.raid_tasks_t) do
+                        if row.goodwill ~= before[comm] then
+                            OnICustomScriptAction("MPMain_GRA_patches", "Goodwill", ISerialize({ comm = comm, value = row.goodwill - before[comm] }), true, 0)
+                        end
+                    end
+                end
+            end
+        end
+        if raid_radio then
+            raid_radio.spawn_radio = function(state)
+                raid_radio.state_raid_radio = state
+                OnICustomScriptAction("MPMain_GRA_patches", "RadioSet", ISerialize({ state = state }), true, 0)
+            end
+        end
+        if raid_map_gui then
+            raid_map_gui.RaidMap.OnClickMapInformantOption = function(map, index)
+                local data = { level = raid_map_gui.picked_map, index = index, event = map.map_informant_opt[index].event_idx }
+                OnICustomScriptAction("MPMain_GRA_patches", "MapOption", ISerialize(data), true, 0)
+            end
+        end
+        if raid_notebook_gui then
+            raid_notebook_gui.RaidNotebook.OnAcceptTask = function(notebook, index)
+                local data = { fn = "OnAcceptTask", index = 1, section = notebook.task_conts[index].task_sec }
+                OnICustomScriptAction("MPMain_GRA_patches", "NotebookAction", ISerialize(data), true, 0)
+            end
+            raid_notebook_gui.RaidNotebook.OnBuyUpgrade = function(notebook, index)
+                local data = { fn = "OnBuyUpgrade", index = index }
+                OnICustomScriptAction("MPMain_GRA_patches", "NotebookAction", ISerialize(data), true, 0)
+            end
+            raid_notebook_gui.RaidNotebook.OnClickTaskInformantOption = function(notebook, index)
+                if index ~= 1 and index ~= 3 and index ~= 4 then return SHELTER_CHANGES[3].original(notebook, index) end
+                notebook.task_informator.opt[index]:Enable(false)
+                local data = { fn = "OnClickTaskInformantOption", index = index }
+                OnICustomScriptAction("MPMain_GRA_patches", "NotebookAction", ISerialize(data), true, 0)
+            end
+        end
+        if raid_shelter_upgrades_gui then
+            for _, fn in ipairs({ "OnClickBtnOk", "OnClickBtnOkFuel" }) do
+                raid_shelter_upgrades_gui.RaidUpgrades[fn] = function(window)
+                    OnICustomScriptAction("MPMain_GRA_patches", "OrderVehicle", ISerialize({ fn = fn, sec = window.cur_sec }), true, 0)
+                    window:Close()
+                end
+            end
+        end
+        if raid_spawn_psi_emitter_plan then
+            UnregisterScriptCallback("actor_on_item_take", raid_spawn_psi_emitter_plan.actor_on_item_take_plan)
+            UnregisterScriptCallback("actor_on_item_take", raid_spawn_psi_emitter_plan.actor_on_item_take_card_agr_und)
+        end
+        if raid_travel_restrictors_in_lab then raid_travel_restrictors_in_lab.create_lab_restrictors = NOP end
+        if raid_travel_restrictors_out_lab then raid_travel_restrictors_out_lab.create_lab_restrictors = NOP end
+        -- the shut menu of a raid stays shut except for leaving the session
+        if raid_ui_main_menu then
+            raid_ui_main_menu.alife_storage_manager = setmetatable({
+                get_state = function() return disconnecting and {} or alife_storage_manager.get_state() end,
+            }, { __index = alife_storage_manager })
+            ui_main_menu.main_menu.OnButton_disconnect_clicked = function(menu)
+                disconnecting = true
+                OLD_disconnect(menu)
+                disconnecting = false
+            end
+        end
+    end
+
+    -- injectors
+    UnregisterScriptCallback("actor_on_item_use", raid_main.actor_on_item_use)
+    RegisterScriptCallback("actor_on_item_use", AnabioticUse)
+    if raid_special_items_effects then
+        UnregisterScriptCallback("actor_on_item_use", raid_special_items_effects.actor_on_item_use)
+        RegisterScriptCallback("actor_on_item_use", injector_use)
+        if IIsHost() then
+            raid_special_items_effects.check_enemy_ignore = function(monster)
+                return injector_ignores(monster, raid.injectors[AC_ID] or {})
+            end
+        end
+    end
+
+    if raid_achievements then bind_crow.crow_binder.death_callback = CrowDeath end
+
+    if OLD_kill_callbacks.weapon then
+        for event, original in pairs(OLD_kill_callbacks.weapon) do
+            local function on_death(victim, killer)
+                if killer and IsPlayer(killer:id()) and not IsActorLocal(killer) then
+                    raid_statistics_manager.killed_by[victim:id()] = nil
+                    return
+                end
+                return original(victim, killer)
+            end
+            UnregisterScriptCallback(event, original)
+            RegisterScriptCallback(event, on_death)
+        end
+    end
+
+    -- raid report
+    if raid_return_report then
+        raid_return_report.ranks = setmetatable({ get_obj_rank_name = raid_report_hooks.source_rank }, { __index = ranks })
+        UnregisterScriptCallback("actor_on_first_update", raid_return_report.actor_on_first_update)
+        UnregisterScriptCallback("npc_on_death_callback", raid_return_report.npc_on_death_callback)
+        UnregisterScriptCallback("monster_on_death_callback", raid_return_report.monster_on_death_callback)
+        raid_return_report.get_str_kills = raid_report_hooks.kills
+        raid_return_report.get_str_number_tasks = raid_report_hooks.tasks
+        raid_return_report.get_str_items_amount = raid_report_hooks.items
+        raid_return_report.get_str_earned_ranks = raid_report_hooks.rank
+        raid_return_report.send_report = raid_report_hooks.send
+        raid_return_report.compile_report = raid_report_hooks.compile
+        if IIsHost() then
+            RegisterScriptCallback("npc_on_death_callback", raid_report_hooks.count_kill)
+            RegisterScriptCallback("monster_on_death_callback", raid_report_hooks.count_kill)
+        end
+    end
+    if IIsHost() and raid_achievements then
+        raid_achievements.increment_count_complete_tasks_raid = raid_report_hooks.complete_task
+    end
+
+    -- tasks
+    if IIsHost() then
+        task_status_functor.raid_task_evacuation_status_functor = EvacuationStatus
+        local function keep_evacuee_offline(squad, kind)
+            if kind ~= "sim_squad_scripted" then return end
+            for _, task in pairs(raid_tasks_main.raid_active_tasks) do
+                if task.evac_squad_id == squad.id and task.evac_alive and not task.level_name then
+                    task.start_time = nil
+                    alife():set_switch_online(squad.id, false)
+                    return
+                end
+            end
+        end
+        RegisterScriptCallback("server_entity_on_register", keep_evacuee_offline)
+        -- the news of a faction's lost reputation comes right after the loss: every player gets it, and the peers the new standing
+        if raid_statistics_manager then
+            raid_statistics_manager.db = setmetatable({ actor = { give_game_news = function(_, ...)
+                for _, player in pairs(CoopManager:Players()) do player:give_game_news(...) end
+                CoopManager:rpc_all("MPMain_GRA_patches", "OnShelterState", ISerialize(shelter_state()))
+            end } }, { __index = db })
+        end
+        -- the news of a sudden task is the party's too
+        if raid_sudden_task_find_squad_and_delivery_out then
+            raid_sudden_task_find_squad_and_delivery_out.news_manager = setmetatable({ send_tip = function(_, ...)
+                for _, player in pairs(CoopManager:Players()) do IRunAs(player, nil, news_manager.send_tip, player, ...) end
+            end }, { __index = news_manager })
+        end
+        -- the counters of the kills are the killer's own
+        if raid_achievements then
+            UnregisterScriptCallback("squad_on_npc_death", OLD_kill_callbacks.achievement)
+            RegisterScriptCallback("squad_on_npc_death", achievement_kill)
+        end
+        if raid_sudden_task_find_squad_and_delivery_out then
+            RegisterScriptCallback("coop_npc_on_use", raid_sudden_task_find_squad_and_delivery_out.npc_on_use)
+        end
+        RegisterScriptCallback("coop_box_used", peer_box_used)
+        item_radio.get_freq = function() return frequencies[AC_ID] or OLD_get_freq() end
+        raid_utils.raid_send_task_msg = function(task, kind)
+            for _, player in pairs(CoopManager:Players()) do
+                IRunAs(player, nil, OLD_task_msg, task, kind)
+            end
+        end
+        raid_utils.task_reward_news = function(typ, money, items, rank, goodwill, comm, penalty)
+            local closer = db.actor
+            local players = { closer }
+            for id, player in pairs(CoopManager:Players()) do
+                if id ~= closer:id() and not raid.arriving[id] then players[#players + 1] = player end
+            end
+            local absent = {}
+            for id in pairs(raid.arriving) do
+                if id ~= closer:id() then absent[#absent + 1] = id end
+            end
+            local share, extra = money, 0
+            if money and ui_options.get("anomaly_together/at_game/reward_split") then
+                local count = #players + #absent
+                share = math.floor(money / count)
+                extra = money - share * count
+            end
+            -- the roubles that do not divide go one each: the closer first, then the others, then the absent
+            local function paid(n) return share and share + (n <= extra and 1 or 0) end
+            if money then closer:give_money(paid(1) - money) end
+            OLD_reward_news(typ, paid(1), items, rank, goodwill, comm, penalty)
+            for n = 2, #players do
+                if money then players[n]:give_money(paid(n)) end
+                if rank then IRunAs(players[n], nil, game_statistics.increment_rank, rank) end
+                IRunAs(players[n], nil, OLD_reward_news, typ, paid(n), items, rank, goodwill, comm, penalty)
+            end
+            for n, id in ipairs(absent) do
+                raid.owed[id] = raid.owed[id] or {}
+                table.insert(raid.owed[id], { typ = typ, money = paid(#players + n), items = items, rank = rank, goodwill = goodwill, comm = comm, penalty = penalty })
+            end
+        end
+    else
+        if raid_simulation_lab then
+            UnregisterScriptCallback("ActorMenu_on_mode_changed", raid_simulation_lab.actor_on_menu_mode_changed)
+            RegisterScriptCallback("ActorMenu_on_mode_changed", lab_box_opened)
+        end
+        item_radio.change_freq = function(...)
+            OLD_change_freq(...)
+            OnICustomScriptAction("MPMain_GRA_patches", "RadioFrequency", ISerialize({ frequency = item_radio.get_freq() }), true, 0)
+        end
+        RegisterScriptCallback("actor_on_first_update", function()
+            OnICustomScriptAction("MPMain_GRA_patches", "RadioFrequency", ISerialize({ frequency = item_radio.get_freq() }), true, 0)
+        end)
+        local function report_scout(id)
+            OnICustomScriptAction("MPMain_GRA_patches", "Scouted", ISerialize({ id = id }), true, 0)
+        end
+        if raid_tasks_scout then raid_tasks_scout.unmark_smart = report_scout end
+        if raid_tasks_scout_dunge then raid_tasks_scout_dunge.unmark_object = report_scout end
+        if raid_tasks_deliveries then
+            raid_tasks_deliveries.func_mines = function(mines)
+                OnICustomScriptAction("MPMain_GRA_patches", "PlaceMines", ISerialize({ id = mines:id() }), true, 0)
+            end
+        end
+        -- the stashes of the world are made and released by the host
+        if grok_stashes_on_corpses and treasure_manager.flagConnection then
+            UnregisterScriptCallback("actor_on_update", grok_stashes_on_corpses.clear_used_treasures)
+        end
+    end
+
+    -- phantoms
+    if raid_phantoms and IIsHost() then
+        raid_phantoms.spawn_xphantoms = function(pos, lvid, level_tier)
+            local owner = CoopManager:nearest_player(pos)
+            OLD_spawn_phantoms(pos, lvid, level_tier)
+            for squad_id, value in pairs(raid_phantoms.spawned_phantoms) do
+                if value == true then raid_phantoms.spawned_phantoms[squad_id] = owner end
+            end
+        end
+        raid_phantoms.release_phantoms = function(obj, ...)
+            local squad = obj and get_object_squad(obj)
+            local owner = squad and CoopManager:Players()[raid_phantoms.spawned_phantoms[squad.id]]
+            if owner then return IRunAs(owner, nil, OLD_release_phantoms, obj, ...) end
+            return OLD_release_phantoms(obj, ...)
+        end
+        sim_squad_scripted.sim_squad_scripted.get_script_target = function(squad, ...)
+            local owner = raid_phantoms.spawned_phantoms[squad.id]
+            if not owner then return OLD_script_target(squad, ...) end
+            if CoopManager:Players()[owner] then return owner end
+            return squad.id
+        end
+    end
+
+    -- transitions
+    if raid_travel_manager then ui_sr_teleport.msg_box_ui.OnMsgOk = confirm_return_to_shelter end
+    if raid_travel_restrictors_in_lab then LAB_WINDOWS.raid_in_lab_restrictor.window.OnMsgOk = confirm_lab_entry end
+    if raid_travel_restrictors_out_lab then LAB_WINDOWS.raid_out_lab_restrictor.window.OnMsgOk = confirm_lab_exit end
+    for name, exit in pairs(LAB_WINDOWS) do
+        exit.window.InitControls = function(self)
+            if not running_stock_lab_transfer then return exit.init(self) end
+            self:OnMsgOk()
+        end
+        exit.window.OnMsgCancel = function(self) cancel_lab_window(self, exit) end
+        if IIsHost() then xr_effects[name] = make_lab_window_effect(name) end
+    end
+    if z_raid_item_travel_dungeons then
+        z_raid_item_travel_dungeons.raid_msg_box_ui.OnMsgOk = function(window)
+            submit_raid_departure({ level = window.map, item = window.obj:id(), typ = window.type_dungeon })
+        end
+    end
+    if raid_map_gui then
+        raid_map_gui.RaidMap.OnClickDetailsGo = function(map)
+            xr_sound.set_sound_play(AC_ID, "raid_click_3")
+            submit_raid_departure({ level = raid_map_gui.picked_map })
+            map:Close()
+        end
+    end
+    if IIsHost() then
+        exec_console_cmd("coop_transfer_force 1")
+        if raid_travel_manager then
+            raid_travel_manager.CreateTimeEvent = schedule_stock_travel
+            raid_travel_manager.ChangeLevel = request_level_transfer
+        end
+        if raid_travel_restrictors_in_lab then raid_travel_restrictors_in_lab.ChangeLevel = request_level_transfer end
+        if raid_travel_restrictors_out_lab then raid_travel_restrictors_out_lab.ChangeLevel = request_level_transfer end
+        CoopManager:transfer_without_vote(true)
+        MPMain_Travel_STOGETHER.transfer_status = on_transfer_status
+        RegisterScriptCallback("coop_level_changing", on_level_changing)
+    end
+
+    -- raid lifecycle
+    if intro_screen_gamestart then
+        UnregisterScriptCallback("on_loading_screen_dismissed", intro_screen_gamestart.ShowIntroText)
+    end
+    RegisterScriptCallback("actor_on_first_update", on_map_ready)
+    RegisterScriptCallback("actor_on_net_destroy", net_destroy)
+    RegisterScriptCallback("actor_on_update", raid_tick)
+    raid_main.RaidTimer.Update = function(timer)
+        CUIScriptWnd.Update(timer)
+        -- the lobby pauses the game, and the timer still has to notice it
+        if timer.tg_tmr > time_continual() then return end
+        timer.tg_tmr = time_continual() + 1000
+        local hidden = CoopManager:is_spectator(db.actor:id()) or level.name() == "fake_start" or Check_UI("GRALobby")
+        timer.bg:Show(not hidden and main_hud_shown())
+        local seconds = math.max(0, raid_main.raid_timer)
+        timer.tmr_text:SetText(string.format("%02d:%02d", math.floor(seconds / 60), seconds % 60))
+    end
+    if raid_super_surge_manager then
+        raid_super_surge_manager.end_surge = end_super_surge
+        RegisterScriptCallback("actor_on_first_update", drop_stale_waves)
+    end
+    if IIsHost() then
+        task_manager.CRandomTask.update = task_update
+        RegisterScriptCallback("save_state", function(data) data.gra_raid = raid end)
+        RegisterScriptCallback("load_state", load_state)
+        RegisterScriptCallback("coop_player_left", on_player_left)
+        RegisterScriptCallback("coop_player_joined", on_player_joined)
+        if raid_super_surge_manager then
+            raid_super_surge_manager.start_super_surge = function()
+                OLD_start_super_surge()
+                CoopManager:rpc_all("MPMain_GRA_patches", "OnSuperSurge", "")
+            end
+        end
+    elseif raid_super_surge_manager then
+        raid_main.raid_super_surge_manager = setmetatable({ start_super_surge = NOP }, { __index = raid_super_surge_manager })
+    end
+
+    -- deaths
+    raid_main.raid_tasks_main = setmetatable({ set_all_tasks_to = NOP }, { __index = raid_tasks_main })
+    -- a death handled with the roll and the backpack the host made, or as the death of a player who was away
+    raid_main.IsRaidLiteMode = function()
+        if stock_death_outcome then return stock_death_outcome.backpack ~= nil or nil end
+        return OLD_is_lite_mode()
+    end
+    raid_main.alife_create = function(...)
+        if stock_death_outcome then return alife_object(stock_death_outcome.backpack) end
+        return alife_create(...)
+    end
+    raid_main.level = setmetatable({
+        name = function() return stock_death_outcome and stock_death_outcome.missed and "l01_escape" or level.name() end,
+        map_add_object_spot_ser = NOP,
+    }, { __index = level })
+    raid_main.raid_utils = setmetatable({
+        calc_survive_chance = function()
+            if not stock_death_outcome then return raid_utils.calc_survive_chance() end
+            stock_death_outcome.survival_check = true
+            return stock_death_outcome.lucky and 100 or 0
+        end,
+    }, { __index = raid_utils })
+    raid_main.math = setmetatable({ random = function(...)
+        if stock_death_outcome and stock_death_outcome.survival_check then
+            stock_death_outcome.survival_check = nil
+            return 1
+        end
+        return math.random(...)
+    end }, { __index = math })
+    raid_main.CreateTimeEvent = function(event, key, delay, action, ...)
+        if stock_death_outcome and (key == "actor_backpack" or key == "try_to_transfer_the_rest") then
+            stock_death_outcome.item_actions[#stock_death_outcome.item_actions + 1] = action
+            return
+        end
+        if stock_death_outcome and event == "raid_on_death_e" then
+            if level.name() ~= raid_utils.raid_home_level then return end
+            return CreateTimeEvent(event, key, delay, function()
+                action()
+                report_death_outcome({})
+                return true
+            end)
+        end
+        return CreateTimeEvent(event, key, delay, action, ...)
+    end
+    raid_main.SendScriptCallback = function(event, ...)
+        if stock_death_outcome and event == "on_before_level_changing" then return end
+        return SendScriptCallback(event, ...)
+    end
+    UnregisterScriptCallback("actor_on_before_death", raid_main.actor_on_before_death)
+    if raid_return_report then UnregisterScriptCallback("actor_on_before_death", raid_return_report.actor_on_before_death) end
+    RegisterScriptCallback("actor_on_before_death", on_actor_before_death)
+    if IIsHost() then
+        RegisterScriptCallback("coop_player_dying", begin_player_death)
+        RegisterScriptCallback("coop_save_completed", on_after_death_save_completed)
+        MPMain_Downed_STOGETHER.takes_deaths = true
+        MPMain_Travel_STOGETHER.can_transfer = all_deaths_resolved
+        -- The host's rank notice applies only if the host died.
+        if raid_save_manager then
+            raid_save_manager.raid_utils = setmetatable({ raid_send_info = function(...)
+                if not raid.host_lost then return end
+                raid.host_lost = false
+                raid_utils.raid_send_info(...)
+            end }, { __index = raid_utils })
+            raid_save_manager.all_remove_sv = function()
+                after_death = (user_name() or "Raid") .. " - after_death"
+                CreateTimeEvent("gra_after_death", "ask", 1, ask_after_death_save)
+            end
+        end
+    elseif raid_save_manager then
+        raid_main.raid_save_manager = setmetatable({ raid_save = NOP }, { __index = raid_save_manager })
+        -- a peer writes no world save: these would read and decode every save its player has, on the main thread, and find nothing
+        raid_save_manager.remove_sv = RETURN_TRUE
+        raid_save_manager.remove_autosv = RETURN_TRUE
+    end
+
+    -- artefacts
+    if not raid_artefacts then return end
+    MPMain_Items_STOGETHER.Declare("gra_artefact",
+        function(item) return raid_artefacts.saved_artefacts[item:name()] end,
+        function(item, entry)
+            raid_artefacts.saved_artefacts[item:name()] = entry
+            raid_artefacts.copyFromData(item, entry)
+        end)
+    MPMain_Items_STOGETHER.Declare("gra_matrix",
+        function(item) return raid_artefacts.saved_artifacts_to_scan[item:name()] end,
+        function(item, entry) raid_artefacts.saved_artifacts_to_scan[item:name()] = entry end)
+    if IIsHost() then
+        for name, original in pairs(OLD_artefact_writers) do
+            raid_artefacts[name] = function(object, ...)
+                original(object, ...)
+                if object then object:net_sync() end
+            end
+        end
+        raid_artefacts.raid_launch_art_effects = function(group, id)
+            OLD_art_effects(group, id)
+            CoopManager:rpc_all("MPMain_GRA_patches", "OnArtEffects", ISerialize({ group = group, id = id }))
+        end
+        -- the scan of a matrix gives the artefact to the player who dropped it by the anomaly, or who carries it
+        RegisterScriptCallback("coop_actor_on_item_drop", matrix_dropped)
+        RegisterScriptCallback("actor_on_item_drop", own_matrix_dropped)
+        raid_artefacts.alife_release = function(item)
+            if item and type(item.id) == "number" then
+                scanned_by = matrix_droppers[item.id] or item.parent_id
+                matrix_droppers[item.id] = nil
+            end
+            return alife_release(item)
+        end
+        raid_artefacts.alife_create_item = function(section, target, ...)
+            local holder = scanned_by and CoopManager:Players()[scanned_by]
+            scanned_by = nil
+            return alife_create_item(section, holder or target, ...)
+        end
+    else
+        -- the queue of artefacts to randomize and the clean-up of their records are the host's
+        UnregisterScriptCallback("actor_on_update", raid_artefacts.actor_on_update)
+        UnregisterScriptCallback("actor_on_first_update", raid_artefacts.actor_on_first_update)
+        if raid_return_report then
+            raid_artefacts.addToQueuedArtefacts = function(item, data, copy, _, _, tier)
+                if not item then return end
+                CreateTimeEvent("gra_artefacts", item.id, 0.16, function(id)
+                    local object = level.object_by_id(id)
+                    if not object then return false end
+                    if copy and data then
+                        raid_artefacts.copyFromData(object, data)
+                    else
+                        raid_artefacts.randomizeArtefact(object, tier or raid_artefacts.getRandomArtefactTier(object:section()))
+                    end
+                    object:net_sync()
+                    return true
+                end, item.id)
+            end
+        end
+        if raid_psi_emitter_gui then
+            raid_psi_emitter_gui.RaidPsiEmUpgrade.Upgrade = function(window)
+                if not window.craft_allow_r then return end
+                local selected = window.CC.inventory:GetCell_Selected(true):id()
+                OnICustomScriptAction("MPMain_GRA_patches", "PsiUpgrade", ISerialize({ id = selected }), true, 0)
+                for _, group in ipairs(window.craft_item) do
+                    for _, id in ipairs(group) do
+                        if id ~= selected then alife_release_id(id) end
+                    end
+                end
+                window.btn_craft:Enable(false)
+                window:ShowComponents(false)
+                window:ListInventory()
+            end
+        end
+    end
+end

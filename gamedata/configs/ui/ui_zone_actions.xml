@@ -1,0 +1,41 @@
+<w>
+<ring_hit x="212" y="70" width="600" height="600" stretch="1"><texture_e>za_button_e</texture_e><texture_h>za_button_e</texture_h><texture_t>za_button_e</texture_t></ring_hit>
+<ring x="212" y="70" width="600" height="600" stretch="1"><texture>za_classic_ring</texture></ring>
+<highlight x="212" y="70" width="600" height="600" stretch="1"><texture>za_highlight_4_1</texture></highlight>
+<title x="382" y="320" width="260" height="40"><text align="c" font="graffiti19" r="207" g="205" b="193">za_title</text></title>
+<status x="162" y="688" width="700" height="40"><text align="c" font="letterica16" r="168" g="170" b="153">za_hint</text></status>
+<action_1 x="432.0" y="142.0" width="160" height="46" stretch="1"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193">za_guitar</text></action_1>
+<action_line2_1 x="0" y="0" width="124" height="18"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193"/></action_line2_1>
+<icon_1 x="0" y="0" width="56" height="56" stretch="1"><texture>za_icon_1</texture></icon_1>
+<action_2 x="577.0" y="202.0" width="160" height="46" stretch="1"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193">za_smoke_sit</text></action_2>
+<action_line2_2 x="0" y="0" width="124" height="18"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193"/></action_line2_2>
+<icon_2 x="0" y="0" width="56" height="56" stretch="1"><texture>za_icon_1</texture></icon_2>
+<action_3 x="637.0" y="347.0" width="160" height="46" stretch="1"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193">za_sit</text></action_3>
+<action_line2_3 x="0" y="0" width="124" height="18"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193"/></action_line2_3>
+<icon_3 x="0" y="0" width="56" height="56" stretch="1"><texture>za_icon_1</texture></icon_3>
+<action_4 x="577.0" y="492.0" width="160" height="46" stretch="1"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193">za_wave</text></action_4>
+<action_line2_4 x="0" y="0" width="124" height="18"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193"/></action_line2_4>
+<icon_4 x="0" y="0" width="56" height="56" stretch="1"><texture>za_icon_1</texture></icon_4>
+<action_5 x="432.0" y="552.0" width="160" height="46" stretch="1"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193">za_bread</text></action_5>
+<action_line2_5 x="0" y="0" width="124" height="18"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193"/></action_line2_5>
+<icon_5 x="0" y="0" width="56" height="56" stretch="1"><texture>za_icon_1</texture></icon_5>
+<action_6 x="287.0" y="492.0" width="160" height="46" stretch="1"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193">za_sausage</text></action_6>
+<action_line2_6 x="0" y="0" width="124" height="18"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193"/></action_line2_6>
+<icon_6 x="0" y="0" width="56" height="56" stretch="1"><texture>za_icon_1</texture></icon_6>
+<action_7 x="227.0" y="347.0" width="160" height="46" stretch="1"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193">za_vodka</text></action_7>
+<action_line2_7 x="0" y="0" width="124" height="18"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193"/></action_line2_7>
+<icon_7 x="0" y="0" width="56" height="56" stretch="1"><texture>za_icon_1</texture></icon_7>
+<action_8 x="287.0" y="202.0" width="160" height="46" stretch="1"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193">za_energy</text></action_8>
+<action_line2_8 x="0" y="0" width="124" height="18"><text font="letterica16" align="c" vert_align="c" r="207" g="205" b="193"/></action_line2_8>
+<icon_8 x="0" y="0" width="56" height="56" stretch="1"><texture>za_icon_1</texture></icon_8>
+<cancel_bg x="442" y="350" width="140" height="40" stretch="1"><texture>za_button_h</texture></cancel_bg>
+<cancel x="442" y="350" width="140" height="40" stretch="1"><text font="letterica16" align="c" vert_align="c">za_cancel</text><texture_e>za_button_e</texture_e><texture_h>za_button_e</texture_h><texture_t>za_button_e</texture_t></cancel>
+<page x="432" y="428" width="160" height="32" stretch="1"><text font="letterica16" align="c">za_page</text><texture_e>za_button_e</texture_e><texture_h>za_button_h</texture_h><texture_t>za_button_t</texture_t></page>
+<blackout x="0" y="0" width="1024" height="768" stretch="1"><texture>za_blackout</texture></blackout>
+<thought_text x="212" y="600" width="600" height="72"><text font="letterica18" complex_mode="1" align="c" vert_align="c"/></thought_text>
+<exit_track x="464" y="696" width="96" height="48" stretch="1"><texture>za_exit_arc_60</texture></exit_track>
+<exit_arc x="464" y="696" width="96" height="48" stretch="1"><texture>za_exit_arc_0</texture></exit_arc>
+<voice_dot_1 x="0" y="734" width="6" height="6" stretch="1"><texture>za_voice_dot</texture></voice_dot_1>
+<voice_dot_2 x="0" y="734" width="6" height="6" stretch="1"><texture>za_voice_dot</texture></voice_dot_2>
+<voice_dot_3 x="0" y="734" width="6" height="6" stretch="1"><texture>za_voice_dot</texture></voice_dot_3>
+</w>

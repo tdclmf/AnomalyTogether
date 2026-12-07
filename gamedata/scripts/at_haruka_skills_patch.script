@@ -1,0 +1,98 @@
+-- Haruka skills: the levels and stats are Lua tables of each machine and follow the character; a skill earned on the host goes to its owner, a peer's melee hit and harvest, judged on the host, use that peer's strength and survival, a body's extra loot is rolled once, by the player who searched it first, and every player gets the experience of searching it once.
+
+local OLD_increase = haru_skills and haru_skills.increase_skill
+local OLD_scavenge = haru_skills and haru_skills.scavanger_effect
+local OLD_release = death_manager.create_release_item
+local levels = {} -- host: the skills_levels each player uploaded last, by actor id
+local window = { mode = "loot" } -- the loot window a roll sees: the provider gives experience only for the body it shows
+local extra -- whether this roll keeps its extra items
+
+-- the host makes the items of a peer's roll in the body
+function OnScavenge(data)
+    if not IIsHost() then return end
+    local corpse = level.object_by_id(data.id)
+    if not corpse then return end
+    alife_create_item(data.section, corpse, data.props)
+end
+
+-- the stock formula of on_game_load, base + increment * level, for the player the code runs as
+local function player_stat(skill, stat)
+    local own = levels[db.actor:id()] and levels[db.actor:id()][skill]
+    local ini, section = haru_skills.skills_ini, skill .. "_stats"
+    return { [stat] = ini:r_float_ex(section, stat) + ini:r_float_ex(section, stat .. "_increment") * (own and own.current_level or 0) }
+end
+
+-- what the provider's hit and harvest bonuses see: the host judges them as the player, so they read that player's skills
+local function player_env(_, key)
+    if key ~= "skills_stats" or IsActorLocal(db.actor) then return haru_skills[key] end
+    return { strength = player_stat("strength", "melee_damage"), survival = player_stat("survival", "hunting_skill") }
+end
+
+-- a player's search of a body, on that player's machine and with their skill
+function OnScavengeRoll(data)
+    local corpse = level.object_by_id(data.id)
+    if not corpse then return end
+    window.npc_id, extra = data.id, data.extra
+    OLD_scavenge(corpse)
+end
+
+local function send_roll(id, actor_id, extra)
+    local player = CoopManager:Players()[actor_id]
+    if player then
+        IRpcToActor(player, "at_haruka_skills_patch", "OnScavengeRoll", ISerialize({ id = id, extra = extra }))
+    end
+    return true
+end
+
+-- host: only a body whose loot is generated now can be searched for skill, never one filled by hand (a player's old body, a
+-- quest corpse); the body keeps, in the save, who has searched it
+local function create_release_item(npc)
+    if not se_load_var(npc:id(), npc:name(), "death_dropped") then
+        se_save_var(npc:id(), npc:name(), "coop_searchers", {})
+    end
+    return OLD_release(npc)
+end
+
+local function body_searched(corpse, actor)
+    local searchers = se_load_var(corpse:id(), corpse:name(), "coop_searchers")
+    if not searchers or searchers[actor:id()] then return end
+    local extra = not next(searchers)
+    searchers[actor:id()] = true
+    se_save_var(corpse:id(), corpse:name(), "coop_searchers", searchers)
+    -- the stock delay: the loot of the search is made first
+    CreateTimeEvent("coop_scavenge", corpse:id() .. "_" .. actor:id(), 0.1, send_roll, corpse:id(), actor:id(), extra)
+end
+
+function OnIncreaseSkill(data)
+    OLD_increase(data.skill, data.amount)
+end
+
+local function increase_skill(skill, amount)
+    if IsActorLocal(db.actor) then
+        return OLD_increase(skill, amount)
+    end
+    IRpcToActor(db.actor, "at_haruka_skills_patch", "OnIncreaseSkill", ISerialize({ skill = skill, amount = amount }))
+end
+
+function Patch()
+    if not haru_skills then return end
+    -- extra loot: the provider's own triggers (its timer, also after an npc's search, and the body search mods) must not roll
+    haru_skills.scavanger_effect = NOP
+    -- the roll comes without a loot window; ui_inventory.GUI is all the provider reads of that module
+    haru_skills.ui_inventory = { GUI = window }
+    haru_skills.alife_create_item = function(section, npc, props)
+        if not extra then return end
+        if IIsHost() then return alife_create_item(section, npc, props) end
+        OnICustomScriptAction("at_haruka_skills_patch", "OnScavenge", ISerialize({ id = npc:id(), section = section, props = props }), true, 0)
+    end
+    if not IIsHost() then return end
+    death_manager.create_release_item = create_release_item
+    local env = setmetatable({}, { __index = player_env })
+    setfenv(haru_skills.creature_on_before_hit, env)
+    setfenv(haru_skills.monster_on_loot_init, env)
+    RegisterScriptCallback("npc_on_use", body_searched)
+    RegisterScriptCallback("coop_npc_on_use", body_searched)
+    haru_skills.increase_skill = increase_skill
+    RegisterScriptCallback("coop_personal_saved", function(id, personal) levels[id] = personal.skills_levels end)
+    RegisterScriptCallback("coop_player_left", function(id) levels[id] = nil end)
+end

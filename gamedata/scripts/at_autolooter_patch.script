@@ -1,0 +1,37 @@
+-- Autolooter: the whole run on a body or box (unload, disassemble, strip, take, delete) is the host's, done as the player; the player's machine only picks the target.
+
+local OLD_auto_looter = z_auto_looter and z_auto_looter.auto_looter
+
+-- HOST
+
+function OnAutoLoot(data)
+    if not IIsHost() then return end
+    local target = level.object_by_id(data.id)
+    if not target then return end
+    IRunAs(CoopManager:RpcSender(), target, OLD_auto_looter, nil, target)
+end
+
+-- PEER
+
+local function handle_unload(target)
+    OnICustomScriptAction("at_autolooter_patch", "OnAutoLoot", ISerialize({ id = target:id() }), true, 0)
+end
+
+function Patch()
+    if not z_auto_looter then return end
+    z_auto_looter.auto_looter = function(key, target)
+        if not target and not z_auto_looter.is_right_key(key) then return end
+        local looted = target or z_auto_looter.get_actor()
+        if not looted or at_grok_loot_claim_patch.BlocksLoot(looted:id()) then return end
+        -- the target is found once: the provider would look for it again, and its second look warns and logs twice
+        if not target and z_auto_looter.is_placable_stash(looted) then return end
+        return OLD_auto_looter(key, looted)
+    end
+    UnregisterScriptCallback("on_key_press", OLD_auto_looter)
+    RegisterScriptCallback("on_key_press", z_auto_looter.auto_looter)
+    if IIsHost() then return end
+    -- the provider's steps find nothing to process here and end by themselves
+    z_auto_looter.handle_unload = handle_unload
+    z_auto_looter.collect_items = function() return {} end
+    z_auto_looter.handle_delete = NOP
+end

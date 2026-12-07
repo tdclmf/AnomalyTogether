@@ -1,0 +1,93 @@
+-- CrookR excludes ID zero and actor-prefixed factions. Admit remote actors through its own identification/display logic.
+
+local TICK_MS = 200 -- the provider's identification tick; its distance/FOV/speed rules remain authoritative
+local OLD_update = factionID_hud_mcm and factionID_hud_mcm.actor_on_update
+local next_tick = 0
+local shown -- "id:alive" of the player whose label is up; nil when no label is up
+
+local function setting(key, default)
+    local value = ui_mcm.get("targetID/" .. key)
+    if value == nil then return default end
+    return value
+end
+
+local function supported(player)
+    return player and player:id() ~= db.actor:id() and IsPlayer(player:id())
+        and (player.health > 0 or setting("deadID", true))
+end
+
+-- A remote actor need not be the native crosshair object. Use the provider's own aiming lenience,
+-- with a world ray so a wall or a closed dynamic door cannot identify a player behind it.
+local function target_player()
+    local object = level.get_target_obj()
+    if supported(object) then return object end
+    if object and IsStalker(object) then return end -- the provider's real NPC target takes priority
+    local cam = device().cam_pos
+    local best, best_dot
+    local aim = setting("targL", 0.984)
+    for _, player in pairs(CoopManager:Players()) do
+        if supported(player) then
+            local pos = utils_obj.safe_bone_pos(player, "bip01_spine")
+            local distance = pos and cam:distance_to(pos)
+            local dot = distance and distance > 0 and factionID_hud_mcm.dot_eye(pos)
+            if dot and dot >= aim and (not best_dot or dot > best_dot) then
+                local ray = ray_pick(cam, vector():set(pos):sub(cam):normalize(), distance, rq_target.rqtBoth, db.actor)
+                if not ray:query() or ray:get_object() and ray:get_object():id() == player:id() then
+                    best, best_dot = player, dot
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- Only the actor faction prefix differs from the provider's supported factions. The view forwards every
+-- other property/method, including health, identity, distance and character name, to the actual actor.
+local function player_view(player)
+    return setmetatable({}, { __index = function(_, key)
+        if key == "character_community" then
+            return function()
+                local faction = player:character_community():gsub("^actor_", "")
+                return factionID_hud_mcm.HUD.factions[faction] and faction or "unknown"
+            end
+        end
+        local value = player[key]
+        if type(value) == "function" then return function(_, ...) return value(player, ...) end end
+        return value
+    end })
+end
+
+local function actor_on_update(...)
+    if not factionID_hud_mcm.HUD then return OLD_update(...) end
+    if time_global() >= next_tick then
+        next_tick = time_global() + TICK_MS
+        local player = target_player()
+        local key = player and player:id() .. (player.health > 0 and ":alive" or ":dead")
+        if player and key ~= shown then
+            -- Retire the previous NPC before its destroy callback can clear this player's label.
+            factionID_hud_mcm.LastHitObject = nil
+            factionID_hud_mcm.clear()
+            -- target_enter uses identify(), displayFaction(), the identification cache and every MCM display option.
+            factionID_hud_mcm.target_enter(player_view(player))
+        elseif player then
+            -- the same player still aimed at: the provider's tick lets a far one become known and shows it
+            factionID_hud_mcm.target_tick(player_view(player))
+        elseif shown then
+            factionID_hud_mcm.clear()
+        end
+        shown = key
+    end
+    if not shown then return OLD_update(...) end
+end
+
+local function reset()
+    next_tick, shown = 0, nil
+    factionID_hud_mcm.LastHitObject = nil
+end
+
+function Patch()
+    if not factionID_hud_mcm then return end
+    UnregisterScriptCallback("actor_on_update", OLD_update)
+    RegisterScriptCallback("actor_on_update", actor_on_update)
+    RegisterScriptCallback("actor_on_net_destroy", reset)
+end

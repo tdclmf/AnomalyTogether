@@ -1,0 +1,144 @@
+-- Shared native speech guard. Joke laughter can overlap within one short wave.
+-- Cancellation discards future replies, never stops someone else's NPC channel.
+local active_voices={}
+
+local function playing(entry)
+    if not entry or (level.name and entry.level~=level.name()) then return false end
+    local storage=db.storage and db.storage[entry.id]
+    local npc=storage and storage.object
+    if not npc or not npc:alive() or npc:name()~=entry.name then return false end
+    -- Native play_sound has a short scheduled start. Afterwards its own
+    -- is_playing can distinguish an orphaned registry entry from audible speech.
+    if time_global()<entry.started+250 then return true end
+    if type(entry.theme.is_playing)=="function" then
+        local ok,value=pcall(entry.theme.is_playing,entry.theme,entry.id)
+        if ok then return not not value or npc:active_sound_count()>0 end
+    end
+    return (xr_sound and xr_sound.sound_table and xr_sound.sound_table[entry.id]==entry.theme)
+        or npc:active_sound_count()>0
+end
+
+local function busy_outside(owner)
+    local busy=false
+    for i=#active_voices,1,-1 do
+        local handle=active_voices[i]
+        if not playing(handle) then table.remove(active_voices,i)
+        elseif not owner or handle.owner~=owner then busy=true end
+    end
+    return busy
+end
+
+function is_busy()
+    return busy_outside(nil)
+end
+
+function shuffle(entries)
+    for i=#entries,2,-1 do
+        local j=math.random(i)
+        entries[i],entries[j]=entries[j],entries[i]
+    end
+    return entries
+end
+
+function create(entries,label,clustered)
+    local now=time_global()
+    local queue={entries=entries,index=1,label=label,ready=now,expires=now+5000,
+        lane_expires=now+120000,waiting={},clustered=clustered}
+    if clustered then
+        queue.voices={};queue.launch_until=now+600;queue.speech_expires=now+120000
+        for index,entry in ipairs(entries) do
+            entry.due=now+(index==1 and 0 or math.random(60,360))
+        end
+    end
+    return queue
+end
+
+local function started_handle(queue,entry,theme,now,index)
+    local handle={id=entry.listener.id,name=entry.listener.name,owner=queue,
+        theme=theme or sound_theme.theme[entry.theme],level=level.name and level.name(),started=now}
+    active_voices[#active_voices+1]=handle
+    if queue.on_started then queue.on_started(entry,index) end
+    printf("[ZoneActions] %s",queue.label.." reply started: npc="..handle.id.."; theme="..entry.theme)
+    return handle
+end
+
+local function update_cluster(queue,player_speaking,play,now)
+    local unfinished=false
+    local outside=busy_outside(queue)
+    for index,entry in ipairs(queue.entries) do
+        if not entry.done then
+            if now>queue.launch_until then
+                entry.done=true
+                printf("[ZoneActions] %s",queue.label.." reply skipped: npc="..entry.listener.id.."; reason=wave_window_closed")
+            elseif not outside and not player_speaking and now>=entry.due then
+                local started,reason,theme=play(entry)
+                if started then
+                    entry.done=true
+                    queue.voices[#queue.voices+1]=started_handle(queue,entry,theme,now,index)
+                elseif reason~="active_sound" and reason~="speech_reserved" and reason~="theme_busy" then
+                    entry.done=true
+                    printf("[ZoneActions] %s",queue.label.." reply skipped: npc="..entry.listener.id.."; reason="..tostring(reason or "native_declined"))
+                end
+            end
+            if not entry.done then unfinished=true end
+        end
+    end
+    for _,handle in ipairs(queue.voices) do
+        if playing(handle) then
+            if now>queue.speech_expires then return false,"native_response_timeout" end
+            unfinished=true
+        end
+    end
+    return unfinished
+end
+
+local function next_entry(queue,now)
+    queue.current=nil;queue.index=queue.index+1
+    queue.ready=now+math.random(400,800)
+    queue.expires=queue.ready+5000
+    queue.lane_expires=now+120000
+    return queue.entries[queue.index]~=nil
+end
+
+function update(queue,player_speaking,play)
+    local now=time_global()
+    if queue.clustered then return update_cluster(queue,player_speaking,play,now) end
+    if queue.current then
+        if playing(queue.current) then
+            if now>queue.speech_expires then return false,"native_response_timeout" end
+            return true
+        end
+        is_busy()
+        return next_entry(queue,now)
+    end
+    local entry=queue.entries[queue.index]
+    if not entry then return false end
+    if now<queue.ready then return true end
+    if is_busy() then
+        if now>queue.lane_expires then return false,"native_response_timeout" end
+        -- A queued reaction cannot time out merely because another one is speaking.
+        queue.expires=now+5000
+        return true
+    end
+    if now>queue.expires then
+        printf("[ZoneActions] %s",queue.label.." reply skipped: npc="..entry.listener.id.."; reason=response_timeout")
+        return next_entry(queue,now)
+    end
+    if player_speaking then return true end
+    local started,reason,theme=play(entry)
+    if started then
+        queue.current=started_handle(queue,entry,theme,now,queue.index)
+        queue.speech_expires=now+120000
+        return true
+    end
+    if reason=="active_sound" or reason=="speech_reserved" or reason=="theme_busy" then
+        if queue.waiting[entry.listener.id]~=reason then
+            queue.waiting[entry.listener.id]=reason
+            printf("[ZoneActions] %s",queue.label.." listener waiting: npc="..entry.listener.id.."; reason="..reason)
+        end
+        return true
+    end
+    printf("[ZoneActions] %s",queue.label.." reply skipped: npc="..entry.listener.id.."; theme="..entry.theme
+        .."; reason="..tostring(reason or "native_declined"))
+    return next_entry(queue,now)
+end

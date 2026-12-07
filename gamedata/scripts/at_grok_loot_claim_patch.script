@@ -1,0 +1,73 @@
+-- GrokLootClaim: the NPC that killed someone owns the body; the host records the claim and every player's own key check reads it.
+
+local OLD_death = grok_loot_claim and grok_loot_claim.npc_on_death_callback
+local OLD_key = grok_loot_claim and grok_loot_claim.on_before_key_press
+
+local NEAR_M = 25 -- the provider's radius for the killer's own line
+
+-- as in the provider: a living stalker killer owns the body; a player's kill is never claimed (see death_callback)
+local function claimant(id)
+    if not grok_loot_claim then return end
+    local killer = grok_loot_claim.claimed[id]
+    local owner = killer and level.object_by_id(killer)
+    if owner and owner:alive() and IsStalker(owner) then return owner end
+end
+
+function BlocksLoot(id)
+    return claimant(id) ~= nil
+end
+
+-- HOST
+
+local function death_callback(victim, killer)
+    OLD_death(victim, killer)
+    local id = victim:id()
+    -- the provider exempts only the host's own actor, and the callback does not run as the killer: another player's kill would stay a claim by a living "stalker" (IsStalker is true for an actor) that blocks every player's loot
+    if killer and IsPlayer(killer:id()) then grok_loot_claim.claimed[id] = nil end
+    OnICustomScriptAction("at_grok_loot_claim_patch", "OnClaim", ISerialize({ id = id, by = grok_loot_claim.claimed[id] }), false, 0)
+end
+
+-- PEER
+
+function OnClaim(data)
+    grok_loot_claim.claimed[data.id] = data.by
+end
+
+-- the provider empties its table when the loaded one holds more than 30 claims; the host's snapshot is whole and a peer keeps all of it
+local function load_state(data)
+    grok_loot_claim.claimed = data.claimed or {}
+end
+
+-- the provider looks for the body with a ray of its own (10 m, first thing hit), but the use key opens the body under the crosshair: when the two differ the claim is not read
+local function on_before_key_press(key, bind, dis, flags)
+    OLD_key(key, bind, dis, flags)
+    if bind ~= key_bindings.kUSE or flags.ret_value == false then return end
+    local body = db.actor:get_actor_person_looking_at()
+    local owner = body and claimant(body:id())
+    if not owner then return end
+    flags.ret_value = false
+    -- the provider's answer, copied from its key handler: the killer's own line when it stands near, "found nothing useful" when it is far
+    if owner:position():distance_to(db.actor:position()) > NEAR_M then
+        actor_menu.set_msg(1, game.translate_string("st_npc_loot_claim_far"), 5)
+        grok_loot_claim.looted[body:id()] = true
+        return
+    end
+    local header = strformat("%s, %s", owner:character_name(), game.translate_string("st_dyn_news_comm_" .. character_community(owner) .. "_6"))
+    local line = game.translate_string("st_npc_loot_claim_last_" .. round_idp(math.random() * 4) + 1)
+    dynamic_news_helper.send_tip(line, header, 0, 10, owner:character_icon(), "danger", "npc")
+end
+
+function Patch()
+    if not grok_loot_claim then return end
+    UnregisterScriptCallback("on_before_key_press", OLD_key)
+    RegisterScriptCallback("on_before_key_press", on_before_key_press)
+    grok_loot_claim.on_before_key_press = on_before_key_press
+    if not IIsHost() then
+        RegisterScriptCallback("load_state", load_state)
+        return
+    end
+    UnregisterScriptCallback("npc_on_death_callback", OLD_death)
+    UnregisterScriptCallback("monster_on_death_callback", OLD_death)
+    RegisterScriptCallback("npc_on_death_callback", death_callback)
+    RegisterScriptCallback("monster_on_death_callback", death_callback)
+end

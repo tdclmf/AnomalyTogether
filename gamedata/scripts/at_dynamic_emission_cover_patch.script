@@ -1,0 +1,6 @@
+-- Dynamic Emission Cover: its cover bar outlives the level; after a disconnect db.actor is nil and closing any window runs HUD:Update on it.
+
+function Patch()
+    if not dynamic_emission_cover_mcm then return end
+    RegisterScriptCallback("actor_on_net_destroy", dynamic_emission_cover_mcm.deactivate_hud)
+end

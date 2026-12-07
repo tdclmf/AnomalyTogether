@@ -1,0 +1,269 @@
+-- Immersive Stalker co-op reactions and third-person guitar/harmonica item actions.
+local OLD_quiet_listener = zone_actions_reactions and zone_actions_reactions.quiet_listener
+local OLD_finish_joke = zone_actions_reactions and zone_actions_reactions.finish_joke
+local OLD_story_update = sound_manager.sound_manager.update
+local OLD_save_voice_state = zone_actions and zone_actions.save_voice_state
+local JOKE_RANGE = 6 -- metres within which another player hears a joke, as an NPC does
+
+local PER_PLAYER = { joke_state = true, guitar_state = true }
+local states = {}
+local peers = {}
+local state = { active = false, busy = false, any = false, near = false }
+local reply_pending = false
+local sent_speaking, sent_blocked
+
+local function use_guitar(obj)
+    return zone_actions.play_instrument("guitar", obj:section())
+end
+
+local function use_harmonica(obj)
+    return zone_actions.play_instrument("harmonica", obj:section())
+end
+
+-- PEER
+
+function OnState(data)
+    state = data
+end
+
+function OnFolkloreDone()
+    reply_pending = false
+end
+
+local function update(speaking, blocked)
+    if speaking == sent_speaking and blocked == sent_blocked then return end
+    sent_speaking, sent_blocked = speaking, blocked
+    OnICustomScriptAction("at_immersive_stalker_patch", "OnReactionUpdate",
+        ISerialize({ speaking = speaking, blocked = blocked }), true, 0)
+end
+
+local function capture_folklore()
+    OnICustomScriptAction("at_immersive_stalker_patch", "OnFolkloreCapture", "", true, 0)
+    return {}
+end
+
+local function reply_folklore(audience, theme, all)
+    if audience.listeners then return { entries = {} } end
+    reply_pending = true
+    OnICustomScriptAction("at_immersive_stalker_patch", "OnFolkloreReply", ISerialize({ theme = theme, all = all }), true, 0)
+    return { entries = { true } }
+end
+
+local function release_folklore(audience)
+    if audience.listeners then return end
+    reply_pending = false
+    OnICustomScriptAction("at_immersive_stalker_patch", "OnFolkloreRelease", "", true, 0)
+end
+
+-- HOST
+
+function OnReaction(data)
+    if not IIsHost() then return end
+    local actor = CoopManager:RpcSender()
+    if data.fn:find("^begin_") then
+        peers[actor:id()].active, peers[actor:id()].sent = true, nil
+    end
+    IRunAs(actor, nil, zone_actions_reactions[data.fn], data.reason)
+end
+
+function OnReactionUpdate(data)
+    if not IIsHost() then return end
+    local peer = peers[CoopManager:RpcSender():id()]
+    peer.speaking, peer.blocked = data.speaking, data.blocked
+end
+
+function OnFolkloreCapture()
+    if not IIsHost() then return end
+    local actor = CoopManager:RpcSender()
+    peers[actor:id()].audience = IRunAs(actor, nil, zone_actions_reactions.capture_folklore)
+end
+
+function OnFolkloreReply(data)
+    if not IIsHost() then return end
+    peers[CoopManager:RpcSender():id()].reply = { theme = data.theme, all = data.all, try_at = 0, expires = time_global() + 5000 }
+end
+
+function OnFolkloreRelease()
+    if not IIsHost() then return end
+    local peer = peers[CoopManager:RpcSender():id()]
+    zone_actions_reactions.release_folklore(peer.audience)
+    peer.audience, peer.reply = nil, nil
+end
+
+local function update_reply(peer)
+    local reactions = zone_actions_reactions
+    local reply = peer.reply
+    local now = time_global()
+    if reply.handles then
+        local pending, reason = reactions.folklore_playing(reply.handles)
+        if pending and not reason then return end
+    elseif now < reply.try_at then
+        return
+    else
+        reply.handles = reactions.reply_folklore(peer.audience, reply.theme, reply.all)
+        if reply.handles and #reply.handles.entries > 0 then return end
+        if not reply.handles and now < reply.expires then
+            reply.try_at = now + 100
+            return
+        end
+    end
+    peer.reply = nil
+    return true
+end
+
+local function combat()
+    local any, near = false, false
+    for _, st in pairs(db.storage) do
+        local npc = st.object
+        local stalker = npc and IsStalker(npc)
+        if stalker or (npc and IsMonster(npc)) then
+            local enemy = npc:alive() and npc:best_enemy()
+            if enemy and enemy:id() == AC_ID then
+                any = true
+                near = near or (stalker and npc:position():distance_to_sqr(db.actor:position()) <= 900)
+            end
+        end
+    end
+    return any, near
+end
+
+local function step(peer)
+    local reactions = zone_actions_reactions
+    local now = time_global()
+    if now >= peer.combat_at then
+        peer.combat_at = now + 250
+        peer.any, peer.near = combat()
+        if peer.audience then reactions.prune_folklore(peer.audience) end
+    end
+    if reactions.is_active() then reactions.update(peer.speaking, peer.blocked) end
+    local reply_done = peer.reply and update_reply(peer)
+    return { active = reactions.is_active(), busy = zone_actions_reply_queue.is_busy(), any = peer.any, near = peer.near },
+        reply_done
+end
+
+local function actor_on_update()
+    for id, actor in pairs(CoopManager:Players()) do
+        if id ~= 0 then
+            peers[id] = peers[id] or { speaking = false, combat_at = 0 }
+            local peer = peers[id]
+            if peer.active or peer.reply or time_global() >= peer.combat_at then
+                local result, reply_done = IRunAs(actor, nil, step, peer)
+                peer.active = result.active
+                local changed = not peer.sent
+                for key, value in pairs(result) do changed = changed or peer.sent[key] ~= value end
+                if changed then
+                    peer.sent = result
+                    IRpcToActor(actor, "at_immersive_stalker_patch", "OnState", ISerialize(result))
+                end
+                if reply_done then IRpcToActor(actor, "at_immersive_stalker_patch", "OnFolkloreDone", "") end
+            end
+        end
+    end
+end
+
+local function coop_player_left(id)
+    zone_actions_reactions.cancel("player_left")
+    if peers[id] then zone_actions_reactions.release_folklore(peers[id].audience) end
+    peers[id], states[id] = nil, nil
+end
+
+-- a peer's record is uploaded every 30 s, and the mod's save handler resets itself: that closes its window and stands the player up
+local function save_voice_state(saved)
+    saved.zone_actions_psy_cooldown = math.max(0, zone_actions.psy_voice.next_at - time_global())
+end
+
+local function actor_on_net_destroy()
+    peers, states = {}, {}
+    state = { active = false, busy = false, any = false, near = false }
+    reply_pending = false
+    sent_speaking, sent_blocked = nil, nil
+end
+
+-- another player laughs or comments in their own voice, with the speech indicator
+function OnJokeReaction(data)
+    CreateTimeEvent("immersive_joke_reaction", "react", data.delay / 1000, function()
+        zone_actions.react_to_joke(data.theme, data.npc)
+        return true
+    end)
+end
+
+-- every living player within hearing of a joke, except its teller, reacts on their own machine
+local function players_react(teller, theme, npc)
+    for id, player in pairs(CoopManager:Players()) do
+        if id ~= teller:id() and player:alive() and not CoopManager:is_downed(id)
+            and player:position():distance_to(teller:position()) <= JOKE_RANGE then
+            IRpcToActor(player, "at_immersive_stalker_patch", "OnJokeReaction",
+                ISerialize({ theme = theme, npc = npc, delay = math.random(300, 900) }))
+        end
+    end
+end
+
+-- the jokes are told in the teller's context
+local function finish_joke()
+    players_react(db.actor, math.random(2) == 1 and "reac_laugh" or "reac_joke", false)
+    return OLD_finish_joke()
+end
+
+-- a campfire story: when the NPCs react to the teller's joke, the players near the teller do too
+local function story_update(self)
+    local story = self.story
+    local at = story and story.next_phrase
+    OLD_story_update(self)
+    local step = story and story.next_phrase ~= at and story.replics[at]
+    if not (step and step.who == "reaction_all" and (step.theme == "reac_laugh" or step.theme == "reac_joke") and self.storyteller) then return end
+    local teller = level.object_by_id(self.storyteller)
+    if teller then players_react(teller, step.theme, true) end
+end
+
+function Patch()
+    if not zone_actions_reactions then return end
+    itms_manager.use_guitar = use_guitar
+    itms_manager.use_harmonica = use_harmonica
+    RegisterScriptCallback("actor_on_net_destroy", actor_on_net_destroy)
+    if IIsHost() then
+        setmetatable(zone_actions_reactions, {
+            __index = function(_, name)
+                if not PER_PLAYER[name] then return _G[name] end
+                return (states[AC_ID] or {})[name]
+            end,
+            __newindex = function(module, name, value)
+                if not PER_PLAYER[name] then return rawset(module, name, value) end
+                states[AC_ID] = states[AC_ID] or {}
+                states[AC_ID][name] = value
+            end })
+        zone_actions_factions.get_actor_true_community = function() return MPMain_ClientState_STOGETHER.DefaultFaction(db.actor) end
+        zone_actions_reactions.quiet_listener = function(id)
+            for _, player in pairs(CoopManager:Players()) do
+                if IRunAs(player, nil, OLD_quiet_listener, id) then return true end
+            end
+            return false
+        end
+        zone_actions_reactions.finish_joke = finish_joke
+        sound_manager.sound_manager.update = story_update
+        RegisterScriptCallback("actor_on_update", actor_on_update)
+        RegisterScriptCallback("coop_player_left", coop_player_left)
+        return
+    end
+    UnregisterScriptCallback("save_state", OLD_save_voice_state)
+    RegisterScriptCallback("save_state", save_voice_state)
+    for _, fn in ipairs({ "begin_joke", "finish_joke", "cancel_joke", "begin_guitar", "finish_guitar", "cancel_guitar", "cancel" }) do
+        local begins = fn:find("^begin_") ~= nil
+        zone_actions_reactions[fn] = function(reason)
+            state.active = state.active or begins
+            if not state.active then return end
+            OnICustomScriptAction("at_immersive_stalker_patch", "OnReaction", ISerialize({ fn = fn, reason = reason }), true, 0)
+        end
+    end
+    zone_actions_reactions.is_active = function() return state.active end
+    zone_actions_reactions.update = update
+    zone_actions_reactions.reset = NOP
+    zone_actions_reactions.capture_folklore = capture_folklore
+    zone_actions_reactions.prune_folklore = NOP
+    zone_actions_reactions.reply_folklore = reply_folklore
+    zone_actions_reactions.folklore_playing = function() return reply_pending end
+    zone_actions_reactions.release_folklore = release_folklore
+    zone_actions_reply_queue.is_busy = function() return state.busy end
+    zone_actions.active_combat = function() return state.any end
+    zone_actions.reaction_combat = function() return state.near end
+    zone_actions_olr.update = NOP
+end

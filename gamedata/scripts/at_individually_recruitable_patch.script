@@ -1,0 +1,26 @@
+-- Individually Recruitable Companions: the dialog the mod reopens after a recruit is the host player's own; for any other player the stock call opens it on the host's screen, and a peer talks to the new companion itself.
+
+local function talk(player, npc)
+    if player:id() == 0 then player:run_talk_dialog(npc) end
+end
+
+local function recruit(actor, npc, paid)
+    npc = dialogs.who_is_npc(actor, npc)
+    local clone_id = stalker_cloning_utility.clone_stalker(npc)
+    if not clone_id then return talk(actor, npc) end
+    alife_release(npc)
+    CreateTimeEvent("clone_become_companion_event", "clone_become_companion_" .. clone_id, 0, function(id)
+        local clone = level.object_by_id(id)
+        if not clone then return false end
+        dialogs_axr_companion.become_actor_companion(db.actor, clone)
+        if paid then txr_paid_companions.register_paid_companion(db.actor, clone) end
+        talk(db.actor, clone)
+        return true
+    end, clone_id)
+end
+
+function Patch()
+    if not individually_recruitable_companions then return end
+    individually_recruitable_companions.become_actor_companion_individually = function(actor, npc) recruit(actor, npc, false) end
+    individually_recruitable_companions.become_paid_actor_companion_individually_and_register = function(actor, npc) recruit(actor, npc, true) end
+end

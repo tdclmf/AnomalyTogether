@@ -1,0 +1,88 @@
+-- Weapon parts: the parts of a weapon or suit travel with the item as the core's "parts" record; the host wears the weapons its fighters let fall and strips or refits the weapons that are not in a peer's pack.
+
+local OLD_drop_condition = death_manager.set_weapon_drop_condition
+local OLD_fieldstrip = zzzz_arti_jamming_repairs and zzzz_arti_jamming_repairs.act_fieldstrip
+local OLD_replace_part = arti_jamming and arti_jamming.try_replace_part
+local OLD_refit_part = zzzz_arti_jamming_repairs and zzzz_arti_jamming_repairs.replace_part
+
+local function drop_condition(npc, item)
+    local result = OLD_drop_condition(npc, item)
+    item_parts.evaluate_parts(item)
+    return result
+end
+
+-- a weapon that falls outside the death path, unless the player gave or strapped it to the fighter, or it is a trader's sale
+local function npc_on_item_drop(npc, item)
+    if not IsWeapon(item) or trade_manager.get_trade_profile(npc:id()) or se_load_var(item:id(), nil, "parts") ~= nil then return end
+    if se_load_var(item:id(), nil, "at_player_drop") or se_load_var(item:id(), nil, "strapped_item") then
+        return item_parts.evaluate_parts(item)
+    end
+    drop_condition(npc, item)
+end
+
+-- HOST
+
+-- the record of a weapon on a body or in a box is the host's: a peer's strip is made here, as the peer, so two strips of one weapon cannot cross
+function OnFieldStrip(data)
+    if not IIsHost() then return end
+    if not level.object_by_id(data.id) then return end -- the body may be gone or looted by the time the request arrives
+    IRunAs(CoopManager:RpcSender(), nil, zzzz_arti_jamming_repairs.act_fieldstrip, data.id, data.part)
+end
+
+-- a part dropped onto a weapon of a body or a box refits the weapon's record, its condition and its magazine, and the part is spent when its slot was empty: all of it is the host's, as the peer, or the part is spent here and the weapon keeps its empty slot
+local function replace_part(weapon, part)
+    OLD_replace_part(weapon, item_parts.get_parts_con(weapon, nil, true), part, item_parts.get_suitable_dtool(weapon))
+end
+
+function OnReplacePart(data)
+    if not IIsHost() then return end
+    local weapon, part = level.object_by_id(data.id), level.object_by_id(data.part)
+    if not weapon or not part then return end -- the body may be gone, and the peer's part may not have reached the host yet
+    IRunAs(CoopManager:RpcSender(), nil, replace_part, weapon, part)
+end
+
+-- the repair or cleaning of a part with a kit changes the record and the condition of a weapon of a body or a box, which only the host can keep: it is made here, as the peer, with the peer's kit
+function OnRefitPart(data)
+    if not IIsHost() then return end
+    if not level.object_by_id(data.id) then return end -- the body may be gone or looted by the time the request arrives
+    IRunAs(CoopManager:RpcSender(), nil, OLD_refit_part, data.id, data.part, data.kit, data.clean)
+end
+
+-- PEER
+
+local function held(id)
+    local weapon = level.object_by_id(id)
+    local holder = weapon and weapon:parent()
+    return holder and holder:id() == db.actor:id()
+end
+
+local function refit_part(id, part, kit, clean)
+    if held(id) then return OLD_refit_part(id, part, kit, clean) end
+    OnICustomScriptAction("at_wpo_patch", "OnRefitPart", ISerialize({ id = id, part = part, kit = kit, clean = clean }), true, 0)
+end
+
+local function try_replace_part(weapon, parts, part, tool)
+    if held(weapon:id()) then return OLD_replace_part(weapon, parts, part, tool) end
+    OnICustomScriptAction("at_wpo_patch", "OnReplacePart", ISerialize({ id = weapon:id(), part = part:id() }), true, 0)
+end
+
+local function fieldstrip(id, part)
+    if held(id) then return OLD_fieldstrip(id, part) end
+    OnICustomScriptAction("at_wpo_patch", "OnFieldStrip", ISerialize({ id = id, part = part }), true, 0)
+end
+
+function Patch()
+    if not arti_jamming then return end
+    if not IIsHost() then
+        arti_jamming.try_replace_part = try_replace_part
+        if zzzz_arti_jamming_repairs then
+            zzzz_arti_jamming_repairs.act_fieldstrip = fieldstrip
+            zzzz_arti_jamming_repairs.replace_part = refit_part
+        end
+        -- the parts-health menu keeps its own copy of the function in a local
+        if tpa_patch_repairs then tpa_patch_repairs.act_fieldstrip = fieldstrip end
+        return
+    end
+    death_manager.set_weapon_drop_condition = drop_condition
+    RegisterScriptCallback("npc_on_item_drop", npc_on_item_drop)
+end

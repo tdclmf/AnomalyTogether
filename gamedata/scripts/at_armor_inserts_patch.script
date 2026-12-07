@@ -1,0 +1,31 @@
+-- Hanging modules: the condition of a plate and the water in a camelbak are the provider's record of the item, kept by whoever carries it; they go with the item when it changes hands.
+
+local OLD_sip = camelbak_binder and camelbak_binder.sip
+
+-- a belt plate the hit wore down, or a camelbak the player filled, tells the host its new record
+local function actor_on_before_hit(shit)
+    if shit.type ~= hit.fire_wound then return end
+    db.actor:iterate_belt(function(owner, item)
+        if armor_inserts.plate_cond[item:id()] then item:net_sync() end
+    end)
+end
+
+local function drag_dropped(water, camelbak)
+    if camelbak_binder.camelbak_cond[camelbak:id()] then camelbak:net_sync() end
+end
+
+local function sip(camelbak, large)
+    OLD_sip(camelbak, large)
+    camelbak:net_sync()
+end
+
+function Patch()
+    if not armor_inserts or not camelbak_binder then return end
+    MPMain_Items_STOGETHER.Declare("plate", function(item) return armor_inserts.plate_cond[item:id()] end,
+        function(item, cond) armor_inserts.plate_cond[item:id()] = cond end)
+    MPMain_Items_STOGETHER.Declare("camelbak", function(item) return camelbak_binder.camelbak_cond[item:id()] end,
+        function(item, cond) camelbak_binder.camelbak_cond[item:id()] = cond end)
+    camelbak_binder.sip = sip
+    RegisterScriptCallback("actor_on_before_hit", actor_on_before_hit)
+    RegisterScriptCallback("ActorMenu_on_item_drag_drop", drag_dropped)
+end

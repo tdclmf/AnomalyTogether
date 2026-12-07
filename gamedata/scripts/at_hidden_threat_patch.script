@@ -1,0 +1,42 @@
+-- at_hidden_threat_patch: Hidden Threat is for the army and from rank 1000; any player of the group who meets that starts it and keeps it open, not only the host.
+
+local RANK = 1000 -- cond_rank is local to hidden_threat.script
+local OLD_valid = utils_slht and utils_slht.valid_faction_actor
+local check_at = 0
+
+-- HOST
+
+-- stock gives the storyline up for good when the host's faction is not army
+local function valid_for_any_player()
+    for _, player in pairs(CoopManager:Players()) do
+        if IRunAs(player, nil, OLD_valid) then return true end
+    end
+    return false
+end
+
+-- as the player: the news goes to whoever started it
+local function start_as_player()
+    if not OLD_valid() or db.actor:character_rank() < (utils_slht.debug_mode and 0 or RANK) then return end
+    -- stock may have given it up at the first update, before an army player was in the group
+    disable_info("hidden_threat_disabled")
+    utils_slht.HTCreateNews("kuznetsov", "st_sl_hidden_threat_msg_start", 0, true, true)
+    give_info("hidden_threat_start")
+end
+
+local function actor_on_update()
+    if time_global() < check_at then return end
+    check_at = time_global() + 5000
+    if has_alife_info("hidden_threat_start") or has_alife_info("hidden_threat_complete") then return end
+    for _, player in pairs(CoopManager:Players()) do
+        IRunAs(player, nil, start_as_player)
+        if has_alife_info("hidden_threat_start") then return end
+    end
+end
+
+function Patch()
+    if not IIsHost() or not utils_slht then return end
+    -- stock reads the disguise state of this machine; a peer's faction is in its record
+    utils_slht.get_actor_true_community = function() return MPMain_ClientState_STOGETHER.DefaultFaction(db.actor) end
+    utils_slht.valid_faction_actor = valid_for_any_player
+    RegisterScriptCallback("actor_on_update", actor_on_update)
+end

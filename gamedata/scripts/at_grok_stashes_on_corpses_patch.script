@@ -1,0 +1,10 @@
+-- Stash on corpses: the chance, the used-corpses record and the stash it makes are the host's; a peer's search of a body reaches the host, which rolls it as that player.
+
+local function coop_npc_on_use(corpse, actor)
+    IRunAs(actor, nil, grok_stashes_on_corpses.npc_on_use, corpse)
+end
+
+function Patch()
+    if not grok_stashes_on_corpses or not IIsHost() then return end
+    RegisterScriptCallback("coop_npc_on_use", coop_npc_on_use)
+end

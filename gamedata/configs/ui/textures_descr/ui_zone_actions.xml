@@ -1,0 +1,188 @@
+<w>
+<file name="ui\za_classic_ring">
+<texture id="za_classic_ring" x="0" y="0" width="1024" height="1024"/>
+</file>
+<file name="ui\za_classic_controls">
+<texture id="za_button_e" x="0" y="0" width="256" height="64"/>
+<texture id="za_button_h" x="0" y="64" width="256" height="64"/>
+<texture id="za_button_t" x="0" y="128" width="256" height="64"/>
+</file>
+<file name="ui\za_exit_arc">
+<texture id="za_exit_arc_0" x="0" y="0" width="128" height="64"/>
+<texture id="za_exit_arc_1" x="128" y="0" width="128" height="64"/>
+<texture id="za_exit_arc_2" x="256" y="0" width="128" height="64"/>
+<texture id="za_exit_arc_3" x="384" y="0" width="128" height="64"/>
+<texture id="za_exit_arc_4" x="512" y="0" width="128" height="64"/>
+<texture id="za_exit_arc_5" x="640" y="0" width="128" height="64"/>
+<texture id="za_exit_arc_6" x="768" y="0" width="128" height="64"/>
+<texture id="za_exit_arc_7" x="896" y="0" width="128" height="64"/>
+<texture id="za_exit_arc_8" x="0" y="64" width="128" height="64"/>
+<texture id="za_exit_arc_9" x="128" y="64" width="128" height="64"/>
+<texture id="za_exit_arc_10" x="256" y="64" width="128" height="64"/>
+<texture id="za_exit_arc_11" x="384" y="64" width="128" height="64"/>
+<texture id="za_exit_arc_12" x="512" y="64" width="128" height="64"/>
+<texture id="za_exit_arc_13" x="640" y="64" width="128" height="64"/>
+<texture id="za_exit_arc_14" x="768" y="64" width="128" height="64"/>
+<texture id="za_exit_arc_15" x="896" y="64" width="128" height="64"/>
+<texture id="za_exit_arc_16" x="0" y="128" width="128" height="64"/>
+<texture id="za_exit_arc_17" x="128" y="128" width="128" height="64"/>
+<texture id="za_exit_arc_18" x="256" y="128" width="128" height="64"/>
+<texture id="za_exit_arc_19" x="384" y="128" width="128" height="64"/>
+<texture id="za_exit_arc_20" x="512" y="128" width="128" height="64"/>
+<texture id="za_exit_arc_21" x="640" y="128" width="128" height="64"/>
+<texture id="za_exit_arc_22" x="768" y="128" width="128" height="64"/>
+<texture id="za_exit_arc_23" x="896" y="128" width="128" height="64"/>
+<texture id="za_exit_arc_24" x="0" y="192" width="128" height="64"/>
+<texture id="za_exit_arc_25" x="128" y="192" width="128" height="64"/>
+<texture id="za_exit_arc_26" x="256" y="192" width="128" height="64"/>
+<texture id="za_exit_arc_27" x="384" y="192" width="128" height="64"/>
+<texture id="za_exit_arc_28" x="512" y="192" width="128" height="64"/>
+<texture id="za_exit_arc_29" x="640" y="192" width="128" height="64"/>
+<texture id="za_exit_arc_30" x="768" y="192" width="128" height="64"/>
+<texture id="za_exit_arc_31" x="896" y="192" width="128" height="64"/>
+<texture id="za_exit_arc_32" x="0" y="256" width="128" height="64"/>
+<texture id="za_exit_arc_33" x="128" y="256" width="128" height="64"/>
+<texture id="za_exit_arc_34" x="256" y="256" width="128" height="64"/>
+<texture id="za_exit_arc_35" x="384" y="256" width="128" height="64"/>
+<texture id="za_exit_arc_36" x="512" y="256" width="128" height="64"/>
+<texture id="za_exit_arc_37" x="640" y="256" width="128" height="64"/>
+<texture id="za_exit_arc_38" x="768" y="256" width="128" height="64"/>
+<texture id="za_exit_arc_39" x="896" y="256" width="128" height="64"/>
+<texture id="za_exit_arc_40" x="0" y="320" width="128" height="64"/>
+<texture id="za_exit_arc_41" x="128" y="320" width="128" height="64"/>
+<texture id="za_exit_arc_42" x="256" y="320" width="128" height="64"/>
+<texture id="za_exit_arc_43" x="384" y="320" width="128" height="64"/>
+<texture id="za_exit_arc_44" x="512" y="320" width="128" height="64"/>
+<texture id="za_exit_arc_45" x="640" y="320" width="128" height="64"/>
+<texture id="za_exit_arc_46" x="768" y="320" width="128" height="64"/>
+<texture id="za_exit_arc_47" x="896" y="320" width="128" height="64"/>
+<texture id="za_exit_arc_48" x="0" y="384" width="128" height="64"/>
+<texture id="za_exit_arc_49" x="128" y="384" width="128" height="64"/>
+<texture id="za_exit_arc_50" x="256" y="384" width="128" height="64"/>
+<texture id="za_exit_arc_51" x="384" y="384" width="128" height="64"/>
+<texture id="za_exit_arc_52" x="512" y="384" width="128" height="64"/>
+<texture id="za_exit_arc_53" x="640" y="384" width="128" height="64"/>
+<texture id="za_exit_arc_54" x="768" y="384" width="128" height="64"/>
+<texture id="za_exit_arc_55" x="896" y="384" width="128" height="64"/>
+<texture id="za_exit_arc_56" x="0" y="448" width="128" height="64"/>
+<texture id="za_exit_arc_57" x="128" y="448" width="128" height="64"/>
+<texture id="za_exit_arc_58" x="256" y="448" width="128" height="64"/>
+<texture id="za_exit_arc_59" x="384" y="448" width="128" height="64"/>
+<texture id="za_exit_arc_60" x="512" y="448" width="128" height="64"/>
+</file>
+<file name="ui\za_voice_dot">
+<texture id="za_voice_dot" x="0" y="0" width="64" height="64"/>
+</file>
+<file name="ui\za_blackout">
+<texture id="za_blackout" x="0" y="0" width="4" height="4"/>
+</file>
+<file name="ui\za_silence_ring_2">
+<texture id="za_silence_ring_2" x="0" y="0" width="1024" height="1024"/>
+</file>
+<file name="ui\za_silence_ring_3">
+<texture id="za_silence_ring_3" x="0" y="0" width="1024" height="1024"/>
+</file>
+<file name="ui\za_silence_ring_4">
+<texture id="za_silence_ring_4" x="0" y="0" width="1024" height="1024"/>
+</file>
+<file name="ui\za_silence_ring_5">
+<texture id="za_silence_ring_5" x="0" y="0" width="1024" height="1024"/>
+</file>
+<file name="ui\za_silence_ring_6">
+<texture id="za_silence_ring_6" x="0" y="0" width="1024" height="1024"/>
+</file>
+<file name="ui\za_silence_ring_7">
+<texture id="za_silence_ring_7" x="0" y="0" width="1024" height="1024"/>
+</file>
+<file name="ui\za_silence_ring_8">
+<texture id="za_silence_ring_8" x="0" y="0" width="1024" height="1024"/>
+</file>
+<file name="ui\za_silence_ring_1">
+<texture id="za_silence_ring_1" x="0" y="0" width="1024" height="1024"/>
+</file>
+<file name="ui\za_silence_highlights">
+<texture id="za_highlight_2_1" x="0" y="0" width="256" height="256"/>
+<texture id="za_highlight_2_2" x="256" y="0" width="256" height="256"/>
+<texture id="za_highlight_3_1" x="512" y="0" width="256" height="256"/>
+<texture id="za_highlight_3_2" x="768" y="0" width="256" height="256"/>
+<texture id="za_highlight_3_3" x="1024" y="0" width="256" height="256"/>
+<texture id="za_highlight_4_1" x="1280" y="0" width="256" height="256"/>
+<texture id="za_highlight_4_2" x="1536" y="0" width="256" height="256"/>
+<texture id="za_highlight_4_3" x="1792" y="0" width="256" height="256"/>
+<texture id="za_highlight_4_4" x="0" y="256" width="256" height="256"/>
+<texture id="za_highlight_5_1" x="256" y="256" width="256" height="256"/>
+<texture id="za_highlight_5_2" x="512" y="256" width="256" height="256"/>
+<texture id="za_highlight_5_3" x="768" y="256" width="256" height="256"/>
+<texture id="za_highlight_5_4" x="1024" y="256" width="256" height="256"/>
+<texture id="za_highlight_5_5" x="1280" y="256" width="256" height="256"/>
+<texture id="za_highlight_6_1" x="1536" y="256" width="256" height="256"/>
+<texture id="za_highlight_6_2" x="1792" y="256" width="256" height="256"/>
+<texture id="za_highlight_6_3" x="0" y="512" width="256" height="256"/>
+<texture id="za_highlight_6_4" x="256" y="512" width="256" height="256"/>
+<texture id="za_highlight_6_5" x="512" y="512" width="256" height="256"/>
+<texture id="za_highlight_6_6" x="768" y="512" width="256" height="256"/>
+<texture id="za_highlight_7_1" x="1024" y="512" width="256" height="256"/>
+<texture id="za_highlight_7_2" x="1280" y="512" width="256" height="256"/>
+<texture id="za_highlight_7_3" x="1536" y="512" width="256" height="256"/>
+<texture id="za_highlight_7_4" x="1792" y="512" width="256" height="256"/>
+<texture id="za_highlight_7_5" x="0" y="768" width="256" height="256"/>
+<texture id="za_highlight_7_6" x="256" y="768" width="256" height="256"/>
+<texture id="za_highlight_7_7" x="512" y="768" width="256" height="256"/>
+<texture id="za_highlight_8_1" x="768" y="768" width="256" height="256"/>
+<texture id="za_highlight_8_2" x="1024" y="768" width="256" height="256"/>
+<texture id="za_highlight_8_3" x="1280" y="768" width="256" height="256"/>
+<texture id="za_highlight_8_4" x="1536" y="768" width="256" height="256"/>
+<texture id="za_highlight_8_5" x="1792" y="768" width="256" height="256"/>
+<texture id="za_highlight_8_6" x="0" y="1024" width="256" height="256"/>
+<texture id="za_highlight_8_7" x="256" y="1024" width="256" height="256"/>
+<texture id="za_highlight_8_8" x="512" y="1024" width="256" height="256"/>
+<texture id="za_highlight_1_1" x="768" y="1024" width="256" height="256"/>
+</file>
+<file name="ui\za_silence_icons">
+<texture id="za_icon_1" x="0" y="0" width="256" height="256"/>
+<texture id="za_icon_2" x="256" y="0" width="256" height="256"/>
+<texture id="za_icon_3" x="512" y="0" width="256" height="256"/>
+<texture id="za_icon_4" x="768" y="0" width="256" height="256"/>
+<texture id="za_icon_5" x="0" y="256" width="256" height="256"/>
+<texture id="za_icon_6" x="256" y="256" width="256" height="256"/>
+<texture id="za_icon_7" x="512" y="256" width="256" height="256"/>
+<texture id="za_icon_8" x="768" y="256" width="256" height="256"/>
+<texture id="za_icon_9" x="0" y="512" width="256" height="256"/>
+<texture id="za_icon_10" x="256" y="512" width="256" height="256"/>
+<texture id="za_icon_11" x="512" y="512" width="256" height="256"/>
+<texture id="za_icon_12" x="768" y="512" width="256" height="256"/>
+<texture id="za_icon_13" x="0" y="768" width="256" height="256"/>
+<texture id="za_icon_14" x="256" y="768" width="256" height="256"/>
+<texture id="za_icon_15" x="512" y="768" width="256" height="256"/>
+</file>
+<file name="ui\za_selected_icons">
+<texture id="za_icon_16" x="0" y="0" width="256" height="256"/>
+<texture id="za_icon_17" x="256" y="0" width="256" height="256"/>
+</file>
+<file name="ui\za_full_icons">
+<texture id="za_icon_18" x="0" y="0" width="256" height="256"/>
+<texture id="za_icon_19" x="256" y="0" width="256" height="256"/>
+<texture id="za_icon_20" x="512" y="0" width="256" height="256"/>
+<texture id="za_icon_21" x="768" y="0" width="256" height="256"/>
+<texture id="za_icon_22" x="1024" y="0" width="256" height="256"/>
+<texture id="za_icon_23" x="1280" y="0" width="256" height="256"/>
+<texture id="za_icon_24" x="1536" y="0" width="256" height="256"/>
+<texture id="za_icon_25" x="1792" y="0" width="256" height="256"/>
+<texture id="za_icon_26" x="0" y="256" width="256" height="256"/>
+<texture id="za_icon_27" x="256" y="256" width="256" height="256"/>
+<texture id="za_icon_28" x="512" y="256" width="256" height="256"/>
+<texture id="za_icon_29" x="768" y="256" width="256" height="256"/>
+<texture id="za_icon_30" x="1024" y="256" width="256" height="256"/>
+<texture id="za_icon_31" x="1280" y="256" width="256" height="256"/>
+<texture id="za_icon_32" x="1536" y="256" width="256" height="256"/>
+<texture id="za_icon_33" x="1792" y="256" width="256" height="256"/>
+<texture id="za_icon_34" x="0" y="512" width="256" height="256"/>
+<texture id="za_icon_35" x="256" y="512" width="256" height="256"/>
+<texture id="za_icon_36" x="512" y="512" width="256" height="256"/>
+<texture id="za_icon_37" x="768" y="512" width="256" height="256"/>
+<texture id="za_icon_38" x="1024" y="512" width="256" height="256"/>
+<texture id="za_icon_39" x="1280" y="512" width="256" height="256"/>
+<texture id="za_icon_40" x="1536" y="512" width="256" height="256"/>
+<texture id="za_icon_41" x="1792" y="512" width="256" height="256"/>
+</file>
+</w>

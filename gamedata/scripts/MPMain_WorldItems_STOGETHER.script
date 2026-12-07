@@ -1,0 +1,75 @@
+-- Game Setup world loot: commit the provider's one roll before pickup, into the live item or the record of an offline one.
+
+local OLD_spawn = game_setup.try_spawn_world_item
+local OLD_pickup = game_setup.actor_on_item_take
+local settings = ini_file("items\\settings\\dynamic_item_spawn.ltx")
+
+local function commit(server, place)
+    local value = game_setup.world_itm_num[place]
+    if value == nil then return end
+    game_setup.world_itm_num[place] = nil
+    local section = server:section_name()
+    local info = game_setup.world_itm_info[place]
+    -- an item gone without a pickup leaves its id to a new object: only an item of the place's own list takes the roll
+    if not (info and settings:line_exist(info.typ, section)) then return end
+    local live = level.object_by_id(server.id)
+    if IsItem("ammo", section) then
+        if live then live:ammo_set_count(value) else server.ammo_left = value end
+    elseif settings:line_exist("possible_uses", section) then
+        if live then live:set_remaining_uses(value) else server.remaining_uses = value end
+    else
+        if live then live:set_condition(value) else server.condition = value end
+    end
+    if live then live:net_sync() end
+end
+
+local function world_item_take(item)
+    local id = item:id()
+    local place = game_setup.world_itm_on[id]
+    if place then
+        local info = game_setup.world_itm_info[place]
+        if not info then game_setup.print_debug("! Game Setup | can't get info for {%s}", place) end
+        local server = alife_object(id)
+        if server then commit(server, place) end
+        game_setup.try_spawn_world_item()
+        game_setup.world_itm_on[id] = nil
+        game_setup.world_itm_off[place] = true
+        itms_manager.send_itm_msg(item:section())
+        if info then game_setup.remove_marker(id, info.typ) end
+    end
+    if IsAmmo(item) and IsActorLocal(db.actor) then item_weapon.ammo_aggregation(item) end
+end
+
+local function party_world_item_take(owner, item)
+    IRunAs(owner, nil, game_setup.actor_on_item_take, item)
+end
+
+-- Stock pickup changes values too late for shared inventory: settle exactly the already-generated roll after spawning.
+local function commit_all()
+    for id, place in pairs(game_setup.world_itm_on) do
+        local server = game_setup.world_itm_num[place] ~= nil and alife_object(id)
+        if server then commit(server, place) end
+    end
+end
+
+local function local_item_take(item)
+    if IsAmmo(item) then item_weapon.ammo_aggregation(item) end
+end
+
+function Patch()
+    UnregisterScriptCallback("actor_on_item_take", OLD_pickup)
+    if not IIsHost() then
+        game_setup.actor_on_item_take = local_item_take
+        RegisterScriptCallback("actor_on_item_take", local_item_take)
+        return
+    end
+    game_setup.actor_on_item_take = world_item_take
+    RegisterScriptCallback("actor_on_item_take", world_item_take)
+    game_setup.try_spawn_world_item = function(...)
+        local result = OLD_spawn(...)
+        commit_all()
+        return result
+    end
+    RegisterScriptCallback("actor_on_first_update", commit_all)
+    RegisterScriptCallback("coop_actor_on_item_take", party_world_item_take)
+end

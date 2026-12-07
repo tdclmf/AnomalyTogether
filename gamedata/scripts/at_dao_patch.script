@@ -1,0 +1,149 @@
+-- Dynamic anomalies: the host decides which anomaly zones are on, and every machine switches its mirror of the zone to match.
+
+local OLD_disable = drx_da_main and drx_da_main.disable_anomaly_obj
+local OLD_enable = drx_da_main and drx_da_main.enable_anomaly_obj
+local OLD_process_queue = drx_da_main and drx_da_main.process_queue
+local OLD_set_enable = bind_anomaly_field.anomaly_field_binder.set_enable
+local OLD_update = bind_anomaly_field.dyn_anomalies_update
+local OLD_movement_load = drx_da_main_artefacts_movement and drx_da_main_artefacts_movement.load_state
+local states = {} -- the level's zones and whether they are on (the host's record, and a peer's copy of it)
+
+local function apply(id)
+    local zone = level.object_by_id(id)
+    if zone then
+        if states[id] then zone:enable_anomaly() else zone:disable_anomaly() end
+    end
+end
+
+-- HOST
+
+-- the provider's update lists every zone every time: only a flip is announced
+local function record(id, enabled)
+    if states[id] == enabled then return end
+    states[id] = enabled
+    OnICustomScriptAction("at_dao_patch", "OnAnomaly", ISerialize({ id = id, enabled = enabled }), false, 0)
+end
+
+function RequestAnomalies()
+    if not IIsHost() then return end
+    IRpcToActor(CoopManager:RpcSender(), "at_dao_patch", "OnAnomalies", ISerialize(states))
+end
+
+-- a new level starts a new record: its zones are announced again, and a peer that arrives asks for the whole record
+local function actor_on_net_destroy()
+    states = {}
+end
+
+local function enable_anomaly_obj(id, level_name)
+    OLD_enable(id, level_name)
+    record(id, true)
+end
+
+local function disable_anomaly_obj(id, level_name)
+    OLD_disable(id, level_name)
+    record(id, false)
+end
+
+local function set_enable(self, enabled)
+    OLD_set_enable(self, enabled)
+    record(self.object:id(), enabled)
+end
+
+local function dyn_anomalies_update(...)
+    local result = OLD_update(...)
+    for id, enabled in pairs(bind_anomaly_field.dyn_anomalies[level.name()] or {}) do
+        record(id, enabled)
+    end
+    return result
+end
+
+-- the on and off cycle of a zone, whose flips are the host's to announce
+local function process_queue(name, entries, fn, ...)
+    if name ~= "drx_da_anomalies_behaviour" then
+        return OLD_process_queue(name, entries, fn, ...)
+    end
+    return OLD_process_queue(name, entries, function(id, props, index)
+        local before = props.active
+        local result = fn(id, props, index)
+        if props.active ~= before then
+            record(id, props.active)
+        end
+        return result
+    end, ...)
+end
+
+-- PEER
+
+function OnAnomaly(data)
+    if not IIsHost() then
+        states[data.id] = data.enabled
+        apply(data.id)
+    end
+end
+
+function OnAnomalies(zones)
+    for id, enabled in pairs(zones) do
+        states[id] = enabled
+        apply(id)
+    end
+end
+
+local function game_object_on_net_spawn(object)
+    if states[object:id()] ~= nil then
+        apply(object:id())
+    end
+end
+
+local function ask()
+    OnICustomScriptAction("at_dao_patch", "RequestAnomalies", "", true, 0)
+end
+
+function Patch()
+    if not drx_da_main then return end
+    local movement = drx_da_main_artefacts_movement
+    if IIsHost() then
+        if movement then
+            -- A saved iterator contains data, not its method: the provider's own is restored after load.
+            local advance = movement.artefact_ids_to_way.next
+            movement.load_state = function(data)
+                OLD_movement_load(data)
+                movement.artefact_ids_to_way.next = advance
+            end
+            UnregisterScriptCallback("load_state", OLD_movement_load)
+            RegisterScriptCallback("load_state", movement.load_state)
+        end
+        RegisterScriptCallback("actor_on_net_destroy", actor_on_net_destroy)
+        drx_da_main.enable_anomaly_obj, drx_da_main.disable_anomaly_obj = enable_anomaly_obj, disable_anomaly_obj
+        bind_anomaly_field.anomaly_field_binder.set_enable = set_enable
+        bind_anomaly_field.dyn_anomalies_update = dyn_anomalies_update
+        drx_da_main.process_queue = process_queue
+        -- The restriction cleanup after a surge reads every stalker-class server object with the stalker packet layout from ID 1 up;
+        -- the single-player actor is ID 0. A player's actor has another ID and another layout, whose bytes read as counts can loop for ever.
+        drx_da_main.utils_stpk = setmetatable({ get_stalker_data = function(object)
+            if object and (object:clsid() == clsid.actor or object:clsid() == clsid.script_actor) then
+                return nil
+            end
+            return utils_stpk.get_stalker_data(object)
+        end }, { __index = utils_stpk })
+        return
+    end
+    -- a peer runs no cycle of its own: the host's flips arrive as they happen
+    drx_da_main.process_queue = function(name, ...)
+        if name ~= "drx_da_anomalies_behaviour" then
+            return OLD_process_queue(name, ...)
+        end
+    end
+    for _, name in ipairs({ "drx_da_update_dynamic_anomalies", "drx_da_spawn_anomaly", "drx_da_spawn_anomalies_on_level",
+        "spawn_artefacts_on_level", "spawn_artefact_on_smart", "clean_dynamic_anomalies_global", "clean_dynamic_anomalies_on_level",
+        "force_clean_dynamic_anomalies_global", "clean_artefacts_on_level", "update_dynamic_anomalies_on_level_after_surge" }) do
+        drx_da_main[name] = NOP
+    end
+    if movement then
+        movement.move_artefact = NOP
+        movement.update_artefacts = NOP
+    end
+    -- the wandering ghost: the host walks it and the engine sends the zone's position
+    drx_da_main.anomalies_spawn_functions.zone_mine_ghost = NOP
+    RegisterScriptCallback("game_object_on_net_spawn", game_object_on_net_spawn)
+    RegisterScriptCallback("coop_alife_ready", ask)
+end

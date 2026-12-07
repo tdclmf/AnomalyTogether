@@ -1,0 +1,450 @@
+-- Nearby peaceful listeners. Native voices; never changes AI or sound masks.
+local joke_state,guitar_state=nil,nil
+local listener_error=nil
+local last_responders={}
+
+local function report(message)
+    printf("[ZoneActions] %s",message)
+end
+
+local function actor_ready()
+    return db.actor and db.actor:alive() and not db.actor:is_talking()
+end
+
+local function same_space(npc)
+    if not demonized_geometry_ray then return false,"geometry_unavailable" end
+    local a,b=db.actor:position(),npc:position()
+    if math.abs(a.y-b.y)>1.5 then return false,"height_difference" end
+    local distance=math.sqrt(a:distance_to_sqr(b))
+    if distance<0.15 then return true end
+    local base_ray=demonized_geometry_ray.geometry_ray({ray_range=distance+0.05,contact_range=0.1,
+        flags=3,ignore_object=db.actor,visualize=false})
+    for i=1,3 do
+        local height=0.4+i*0.4
+        local origin=vector():set(a);origin.y=origin.y+height
+        local target=vector():set(b);target.y=target.y+height
+        local direction=vector():sub(target,origin):normalize()
+        local ray,remaining=base_ray,distance
+        local clear=false
+        for step=1,8 do
+            local hit=ray:get(origin,direction)
+            if not hit or not hit.success or hit.distance>=remaining-0.08
+                or (hit.object and hit.object:id()==npc:id()) then clear=true;break end
+            -- A human body does not divide a room. Continue behind it rather
+            -- than treating it as a wall OR accepting a wall hidden behind it.
+            if not hit.object or not IsStalker or not IsStalker(hit.object) then return false,"obstructed" end
+            local advance=math.max(0.05,hit.distance+0.03)
+            if advance>=remaining then clear=true;break end
+            origin:mad(direction,advance);remaining=remaining-advance
+            ray=demonized_geometry_ray.geometry_ray({ray_range=remaining+0.05,contact_range=0.1,
+                flags=3,ignore_object=hit.object,visualize=false})
+        end
+        if not clear then return false,"crowd_obstructed" end
+    end
+    return true
+end
+
+local function eligible(entry,listening)
+    local storage=db.storage and db.storage[entry.id]
+    local npc=storage and storage.object
+    if not npc then return nil,nil,"offline" end
+    if not IsStalker or not IsStalker(npc) then return nil,nil,"not_stalker" end
+    local distance=npc:position():distance_to_sqr(db.actor:position())
+    if distance>36 then return nil,nil,"out_of_range" end
+    if not npc:alive() then return nil,nil,"dead" end
+    if entry.name and npc:name()~=entry.name then return nil,nil,"different_npc" end
+    local community=character_community and character_community(npc) or npc:character_community()
+    if community then community=zone_actions_factions.normalize(community) end
+    if entry.community and community~=entry.community then return nil,nil,"faction_"..tostring(community) end
+    if not game_object or npc:relation(db.actor)>=game_object.enemy then return nil,nil,"hostile" end
+    if npc:best_enemy() then return nil,nil,"combat" end
+    if npc:is_talking() then return nil,nil,"dialogue" end
+    if IsWounded and IsWounded(npc) then return nil,nil,"wounded" end
+    if not move or not npc.movement_type or npc:movement_type()~=move.stand then return nil,nil,"moving" end
+    -- Temporary idle speech does not erase a nearby listener. Speech channels
+    -- must be free only at the moment our reply actually starts.
+    if not listening then
+        if npc:active_sound_count()>0 then return nil,nil,"active_sound" end
+        if xr_sound and xr_sound.sound_table and xr_sound.sound_table[entry.id] then return nil,nil,"speech_reserved" end
+    end
+    -- A meet scheme may only face/greet the actor. Real dialogue was checked
+    -- above; a free native speech channel is checked before our reply.
+    local pose=state_mgr and state_mgr.get_state and state_mgr.get_state(npc)
+    if pose and (pose:find("sleep",1,true) or pose:find("wounded",1,true)
+        or pose:find("guitar",1,true) or pose:find("harmonica",1,true)) then return nil,nil,"pose_"..pose end
+    local clear,reason=same_space(npc)
+    if not clear then return nil,nil,reason end
+    return npc,distance,nil,community
+end
+
+local function check(entry,listening)
+    -- A listener can disappear or change schemes during a long recording.
+    local ok,npc,distance,reason,community=pcall(eligible,entry,listening)
+    if ok then return npc,distance,reason,community end
+    if not listener_error then
+        listener_error=true
+        report("Joke listener check error: "..tostring(npc))
+    end
+    return nil,nil,"check_error"
+end
+
+-- Reserve conversation turns, not native sound channels. Existing voices and
+-- theme locks remain untouched; combat and quest-specific speech pass through.
+local quiet={owners={}}
+
+local function quiet_listener(id)
+    if not actor_ready() then return false end
+    local storage=db.storage and db.storage[id]
+    local npc=storage and storage.object
+    if not npc or not npc:alive() or npc:best_enemy() or npc:is_talking()
+        or npc:relation(db.actor)>=game_object.enemy
+        or npc:position():distance_to_sqr(db.actor:position())>36
+        or npc:movement_type()~=move.stand then return false end
+    for audience in pairs(quiet.owners) do
+        if audience.community==zone_actions_factions.get()
+            and (not level.name or audience.level==level.name())
+            and db.actor.health>=audience.health-0.001 then
+            for _,entry in ipairs(audience.listeners) do
+                if entry.id==id and entry.name==npc:name() then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function camp_theme(theme)
+    return type(theme)=="string" and (theme=="state" or theme=="wait" or theme=="joke" or theme=="intro_joke"
+        or theme=="intro_music" or theme=="play_guitar" or theme=="play_harmonica"
+        or theme=="reac_joke" or theme=="reac_laugh" or theme=="reac_music"
+        or theme:find("strange_story_",1,true)==1)
+end
+
+local function quiet_camp(manager)
+    if type(manager.id)~="string" or not manager.id:match("^camp") then return false end
+    local story=manager.story
+    local id=story and story.id
+    if not id or not (id=="test_story" or id=="test_guitar" or id=="test_harmonica"
+        or id:match("^s_story_%d+$")) then return false end
+    -- Let the native manager observe its already-started voice and combat.
+    if manager.last_playing_npc and xr_sound.sound_table[manager.last_playing_npc] then return false end
+    -- A combatant must reach the native manager's normal cancellation path.
+    for _,entry in ipairs(manager.npc or {}) do
+        local storage=db.storage and db.storage[entry.npc_id]
+        if storage and storage.object and storage.object:best_enemy() then return false end
+    end
+    for _,entry in ipairs(manager.npc or {}) do
+        if quiet_listener(entry.npc_id) then return true end
+    end
+    return false
+end
+
+local function quiet_release(audience)
+    quiet.owners[audience]=nil
+    if next(quiet.owners) or not quiet.guard then return end
+    local guard=quiet.guard
+    quiet.guard=nil;guard.active=false
+    for _,hook in ipairs(guard.hooks) do
+        if hook.module[hook.key]==hook.wrapper then hook.module[hook.key]=hook.original end
+    end
+end
+
+local function quiet_acquire(audience)
+    if #audience.listeners==0 then return end
+    quiet.owners[audience]=true
+    if quiet.guard then return end
+    local guard={active=true,hooks={}}
+    quiet.guard=guard
+    local function wrap(module,key,predicate)
+        local original=module and module[key]
+        if type(original)~="function" then return end
+        local wrapper=function(...)
+            if guard.active then
+                local ok,blocked=pcall(predicate,...)
+                if ok and blocked then return end
+            end
+            return original(...)
+        end
+        module[key]=wrapper
+        guard.hooks[#guard.hooks+1]={module=module,key=key,original=original,wrapper=wrapper}
+    end
+    wrap(xr_sound,"set_sound_play",function(id,theme)
+        if quiet.reply and quiet.reply.id==id and quiet.reply.theme==theme then return false end
+        return camp_theme(theme) and quiet_listener(id)
+    end)
+    -- This manager consumes the next phrase before it requests playback.
+    -- Pause before that consumption so no camp story loses any of its lines.
+    wrap(sound_manager and sound_manager.sound_manager,"update",quiet_camp)
+end
+
+local function native_reply(id,theme)
+    local previous=quiet.reply
+    quiet.reply={id=id,theme=theme}
+    local ok,err=pcall(xr_sound.set_sound_play,id,theme)
+    quiet.reply=previous
+    return ok,err
+end
+
+function is_active()
+    return joke_state~=nil or guitar_state~=nil
+end
+
+function cancel_joke(reason)
+    if joke_state then report("Joke reaction cancelled: reason="..tostring(reason or "voice_stopped")) end
+    if joke_state then quiet_release(joke_state) end
+    joke_state=nil
+end
+
+function cancel_guitar(reason)
+    if guitar_state then report("Guitar reaction cancelled: reason="..tostring(reason or "animation_stopped")) end
+    guitar_state=nil
+end
+
+function cancel(reason)
+    cancel_joke(reason or "interrupted");cancel_guitar(reason or "interrupted")
+end
+
+function reset()
+    cancel("reset")
+    for audience in pairs(quiet.owners) do quiet_release(audience) end
+    last_responders={}
+end
+
+local function capture_listeners(kind,label)
+    listener_error=nil
+    if not actor_ready() or not db.OnlineStalkers then return end
+    local candidates={}
+    local community,profile=zone_actions_factions.get()
+    for _,id in ipairs(db.OnlineStalkers) do
+        -- Speech admits other non-hostile factions; music keeps its old scope.
+        local entry={id=id,community=kind=="guitar" and profile or nil}
+        local npc,distance,reason,npc_community=check(entry,true)
+        if npc then
+            entry.name=npc:name();entry.distance=distance;entry.community=npc_community
+            candidates[#candidates+1]=entry
+        elseif reason~="out_of_range" then
+            report(label.." listener excluded: npc="..id.."; reason="..tostring(reason))
+        end
+    end
+    table.sort(candidates,function(a,b)
+        if a.distance==b.distance then return a.id<b.id end
+        return a.distance<b.distance
+    end)
+    report(label.." listeners found: "..tostring(#candidates))
+    if #candidates==0 then return end
+    return {listeners=candidates,phase="listening",next_check=time_global()+1000,
+        level=level.name and level.name(),kind=kind,label=label,community=community,health=db.actor.health}
+end
+
+function begin_joke()
+    cancel_joke("replaced")
+    joke_state=capture_listeners("jokes","Joke")
+    if joke_state then quiet_acquire(joke_state) end
+end
+
+function begin_guitar()
+    guitar_state=capture_listeners("guitar","Guitar")
+end
+
+local function finish_listening(state,theme,collective)
+    if not state or state.phase~="listening" or not actor_ready() then return end
+    local now=time_global()
+    state.phase="reply"
+    state.theme=theme
+    state.collective=collective
+    state.ready=now+(state.kind=="jokes" and math.random(150,350) or math.random(350,900))
+    state.expires=now+(state.kind=="jokes" and 1200 or 5000);state.next_check=0
+    state.waiting={}
+    return state
+end
+
+function finish_joke()
+    if not joke_state then report("Joke completion ignored: no active audience");return end
+    report("Joke listeners ready for response")
+    local theme=math.random(2)==1 and "reac_laugh" or "reac_joke"
+    local collective=#joke_state.listeners>1 and math.random(100)<=80
+    local previous=joke_state
+    joke_state=finish_listening(joke_state,theme,collective)
+    if not joke_state then quiet_release(previous) end
+end
+
+function finish_guitar()
+    -- One native music reply, only after the full animation/camera exit.
+    if not guitar_state then report("Guitar completion ignored: no active audience");return end
+    report("Guitar listeners ready for response")
+    guitar_state=finish_listening(guitar_state,"reac_music",false)
+end
+
+local function available_listeners(state)
+    local available={}
+    for _,entry in ipairs(state.listeners) do
+        local npc,distance,reason=check(entry)
+        if npc then entry.distance=distance;available[#available+1]=entry
+        elseif state.waiting and state.waiting[entry.id]~=reason then
+            state.waiting[entry.id]=reason
+            report(state.label.." listener waiting: npc="..entry.id.."; reason="..tostring(reason))
+        end
+    end
+    table.sort(available,function(a,b)
+        if a.distance==b.distance then return a.id<b.id end
+        return a.distance<b.distance
+    end)
+    -- Keep nearby voices varied without admitting anyone beyond six metres.
+    local last_responder=last_responders[state.kind]
+    if #available>1 and last_responder and available[1].id==last_responder.id
+        and available[1].name==last_responder.name then
+        table.insert(available,table.remove(available,1))
+    end
+    return available
+end
+
+local function make_sequence(state,available,theme)
+    local count=1
+    if state.collective and #available>1 then
+        zone_actions_reply_queue.shuffle(available)
+        count=math.random(2,math.min(4,#available))
+    end
+    local themes={theme}
+    if count>1 and state.kind=="jokes" then
+        -- One verbal verdict, the rest laughter. Avoid several long sentences
+        -- turning a spontaneous group reaction into another conversation.
+        for i=1,count do themes[i]="reac_laugh" end
+        themes[math.random(count)]="reac_joke"
+    elseif count>1 then
+        local negative=state.kind=="jokes" and "reac_joke" or "strange_story_belief"
+        local positive=state.kind=="jokes" and "reac_laugh" or "strange_story_agree"
+        themes[2]=(theme==negative or theme=="strange_story_final_tragic") and positive or negative
+        for i=3,count do themes[i]=math.random(2)==1 and positive or negative end
+        zone_actions_reply_queue.shuffle(themes)
+    end
+    local entries={}
+    local clustered=state.kind=="jokes" and count>1
+    for i=1,count do entries[i]={listener=available[i],theme=themes[i],
+        concurrent_laugh=clustered and themes[i]=="reac_laugh"} end
+    local sequence=zone_actions_reply_queue.create(entries,state.label,clustered)
+    sequence.on_started=function(entry,index)
+        if index==1 then last_responders[state.kind]={id=entry.listener.id,name=entry.listener.name} end
+    end
+    report(state.label.." response mode: "..(count>1 and "collective" or "single").."; speakers="..count)
+    return sequence
+end
+
+local function choose_replies(state)
+    local available=available_listeners(state)
+    if #available==0 then return false end
+    state.sequence=make_sequence(state,available,state.theme)
+    return true
+end
+
+local function play_group_laugh(entry,theme)
+    -- Use the native registered voice and callbacks, with independent playback
+    -- state for this listener. Original theme locks/cooldowns remain untouched.
+    local private={group_snd=false,play_always=false,section=theme.section or entry.theme}
+    local independent={played_time=true,played_id=true,idle_time=true,pda_snd_obj=true}
+    setmetatable(private,{__index=function(_,key)
+        if not independent[key] then return theme[key] end
+    end})
+    -- xr_sound admits this through its normal per-NPC speech channel. The
+    -- alias is synchronous and temporary; saved handles retain the base section.
+    local alias="__zone_actions_laugh_"..entry.listener.id
+    if sound_theme.theme[alias] then return false,"theme_busy" end
+    sound_theme.theme[alias]=private
+    local ok,err=native_reply(entry.listener.id,alias)
+    sound_theme.theme[alias]=nil
+    if not ok then error(err) end
+    return xr_sound.sound_table and xr_sound.sound_table[entry.listener.id]==private,nil,private
+end
+
+local function play_reply(entry)
+    local npc,_,reason=check(entry.listener)
+    if not npc then return false,reason end
+    local theme=sound_theme and sound_theme.theme and sound_theme.theme[entry.theme]
+    if not xr_sound or not xr_sound.set_sound_play or not theme
+        or not theme.npc or not theme.npc[entry.listener.id] then return false,"theme_unavailable" end
+    if entry.concurrent_laugh then return play_group_laugh(entry,theme) end
+    if theme.can_play_group_sound==false then return false,"theme_busy" end
+    -- Native themes use the listener's own prefix and reserve its speech channel.
+    -- Never stop, replace or reset an existing camp/quest line.
+    local ok,err=native_reply(entry.listener.id,entry.theme)
+    if not ok then error(err) end
+    return xr_sound.sound_table and xr_sound.sound_table[entry.listener.id]==theme
+end
+
+local function update_context(state,player_speaking,blocked)
+    if not state then return end
+    local reason=blocked and (type(blocked)=="string" and blocked or "combat_or_quick_exit")
+        or (state.community~=zone_actions_factions.get() and "faction_changed")
+        or (not actor_ready() and "actor_unavailable_or_dialogue")
+        or ((level.name and state.level~=level.name()) and "level_changed")
+    if reason then report(state.label.." reaction cancelled: reason="..reason);return end
+    local now=time_global()
+    if now<state.next_check then return state end
+    if state.phase=="listening" then
+        state.next_check=now+1000
+        for i=#state.listeners,1,-1 do
+            local npc,_,reason=check(state.listeners[i],true)
+            if not npc then
+                report(state.label.." listener left: npc="..state.listeners[i].id.."; reason="..tostring(reason))
+                table.remove(state.listeners,i)
+            end
+        end
+        if #state.listeners>0 then return state end
+        report(state.label.." reaction cancelled: reason=no_listeners")
+        return
+    end
+    state.next_check=now+100
+    if not state.sequence then
+        if now>state.expires then report(state.label.." reaction cancelled: reason=response_timeout");return end
+        if player_speaking or now<state.ready or not choose_replies(state) then return state end
+    end
+    local pending,reason=zone_actions_reply_queue.update(state.sequence,player_speaking,play_reply)
+    if reason then report(state.label.." reaction cancelled: reason="..reason) end
+    if pending then return state end
+end
+
+function update(player_speaking,blocked)
+    local previous=joke_state
+    joke_state=update_context(joke_state,player_speaking,blocked)
+    if previous and not joke_state then quiet_release(previous) end
+    guitar_state=update_context(guitar_state,player_speaking,blocked)
+end
+
+function capture_folklore()
+    local audience=capture_listeners("folklore","Folklore") or {listeners={},kind="folklore",label="Folklore"}
+    -- One 80% choice for the entire story, not another roll for each listener.
+    audience.collective=#audience.listeners>1 and math.random(100)<=80
+    audience.waiting={}
+    quiet_acquire(audience)
+    return audience
+end
+
+function release_folklore(audience)
+    if audience then quiet_release(audience) end
+end
+
+function prune_folklore(audience)
+    for i=#audience.listeners,1,-1 do
+        local entry=audience.listeners[i]
+        local npc,_,reason=check(entry,true)
+        if not npc then
+            report("Folklore listener left: npc="..entry.id.."; reason="..tostring(reason))
+            table.remove(audience.listeners,i)
+        end
+    end
+    if #audience.listeners==0 then quiet_release(audience) end
+end
+
+function reply_folklore(audience,theme,all)
+    -- Both native reaction/reaction_all slots obey the chosen story mode.
+    local available=available_listeners(audience)
+    if #available==0 then
+        for _,entry in ipairs(audience.listeners) do
+            if check(entry,true) then return false end
+        end
+        return zone_actions_reply_queue.create({},"Folklore")
+    end
+    return make_sequence(audience,available,theme)
+end
+
+function folklore_playing(sequence)
+    return zone_actions_reply_queue.update(sequence,false,play_reply)
+end

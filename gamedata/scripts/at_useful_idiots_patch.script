@@ -1,0 +1,222 @@
+-- Useful Idiots: the companion wheel gives orders to companions that belong to the host's simulation; the host carries out every order for the player who gave it, and a peer reads the companions' state from what the host publishes.
+
+local npc = package.loaded["illish.lib.npc"]
+local OLD_getState = npc and npc.getState
+local OLD_setState = npc and npc.setState
+local OLD_row = MPMain_Sim_STOGETHER.SquadRow
+
+local wheel = 0 -- the wheel is drawing or handling its buttons
+local clicking = false -- the host's own player is pressing a wheel button
+local restoring = 0 -- the mod sets a whole set of states by itself (a companion that comes online): that is nobody's order
+local OLD_setStates = npc and npc.setStates
+
+local function id_of(target)
+    return type(target) == "number" and target or target:id()
+end
+
+-- The companion follows one player. The wheel of every other player shows Follow as off, so that one click calls him over.
+local function follows_me(target)
+    local id = id_of(target)
+    local anchor
+    if IIsHost() then
+        anchor = MPMain_Sim_STOGETHER.FollowAnchorForNpc(id)
+    else
+        -- a peer's member has no group_id: the host's row of the squad carries the follower
+        local row = MPMain_Sim_STOGETHER.PartyRow(id)
+        anchor = row and row.follow_anchor
+    end
+    if anchor == nil then
+        return IIsHost() -- a companion without an anchor follows the host
+    end
+    return anchor == db.actor:id()
+end
+
+-- the wheel draws and handles its buttons with this view of the follow state; the companion's own behaviour reads the real one
+local function seen_state(get)
+    local function read(target, group, action)
+        if wheel == 0 then
+            return get(target, group, action)
+        end
+        if target == nil then
+            local ids = MPMain_Sim_STOGETHER.PartyNpcIds()
+            for _, id in ipairs(ids) do
+                if not read(id, group, action) then return false end
+            end
+            return #ids > 0
+        end
+        local state = get(target, group, action)
+        if state and group == "movement" and action == "follow" and not follows_me(target) then
+            return false
+        end
+        return state
+    end
+    return read
+end
+
+local function in_wheel(method)
+    local OLD = idiots_ui.UIWheelCompanion[method]
+    -- the counters are put back even when the wheel errors (pcall_with_restore)
+    local pressing = method == "OnClickButton"
+    local function enter()
+        wheel = wheel + 1
+        clicking = pressing
+    end
+    local function leave()
+        wheel = wheel - 1
+        clicking = false
+    end
+    idiots_ui.UIWheelCompanion[method] = function(...)
+        return pcall_with_restore(enter, leave, nil, nil, OLD, ...)
+    end
+end
+
+-- HOST
+
+-- what a peer's wheel shows of each companion of a squad
+local function squad_row(squad)
+    local row = OLD_row(squad)
+    if not row.companion then return row end
+    row.idiots = {}
+    for member in squad:squad_members() do
+        local object = level.object_by_id(member.id)
+        if object and object:alive() and not axr_task_manager.hostages_by_id[member.id] then
+            row.idiots[member.id] = npc.getAllStates(object)
+        end
+    end
+    return row
+end
+
+function OnIdiotsState(data)
+    if not IIsHost() then return end
+    local member = level.object_by_id(data.id)
+    if not member then return end
+    IRunAs(CoopManager:RpcSender(), nil, npc.setState, member, data.group, data.action, data.enabled)
+end
+
+function OnIdiotsMove(data)
+    if not IIsHost() then return end
+    local member = level.object_by_id(data.id)
+    local storage = member and db.storage[data.id]
+    if storage and (storage.enemy and storage.combat or not storage.enemy and storage.beh) then
+        npc.moveToPoint(member, vector():set(data.x, data.y, data.z))
+    end
+end
+
+-- an order to follow also makes the giver the one the companion follows; the mod's own setup of a companion on the host
+-- (it runs as the host) does not take it from the player a task or a talk decided
+local function set_state(target, group, action, enabled)
+    local result = OLD_setState(target, group, action, enabled)
+    if target ~= nil and group == "movement" and action == "follow" and enabled then
+        local pinned = MPMain_Sim_STOGETHER.PinnedFollower(id_of(target))
+        -- the host's own click on the wheel is an order too: it takes an escort from the player who was given it, as a peer's order does
+        local own = MPMain_STOGETHER.run_as_depth == 0 and not clicking
+        if not (own and (pinned or restoring > 0)) then
+            MPMain_Sim_STOGETHER.SetFollowAnchorForNpc(id_of(target), db.actor:id(), pinned ~= nil)
+        end
+    end
+    return result
+end
+
+-- PEER
+
+local function ask(id, group, action, enabled)
+    OnICustomScriptAction("at_useful_idiots_patch", "OnIdiotsState", ISerialize({ id = id, group = group, action = action, enabled = enabled }), true, 0)
+end
+
+-- the companions this machine can see; the others are only rows of the host's state
+local function get_companions()
+    local companions = {}
+    for _, id in ipairs(MPMain_Sim_STOGETHER.PartyNpcIds()) do
+        local online = not axr_task_manager.hostages_by_id[id] and level.object_by_id(id) and npc.get(id)
+        if online and online:alive() then
+            companions[#companions + 1] = online
+        end
+    end
+    table.sort(companions, function(first, second) return first:id() < second:id() end)
+    return companions
+end
+
+local function is_companion(target)
+    if target == nil then return false end
+    local id = id_of(target)
+    return MPMain_Sim_STOGETHER.IsPartyNpc(id) and not axr_task_manager.hostages_by_id[id]
+end
+
+local function get_state(target, group, action)
+    if target == nil then
+        return OLD_getState(nil, group, action)
+    end
+    local id = id_of(target)
+    local row = MPMain_Sim_STOGETHER.PartyRow(id)
+    local states = row and row.idiots and row.idiots[id]
+    return states and states[group][action]
+end
+
+local function peer_set_state(target, group, action, enabled)
+    if not npc.isStateful(group, action) then
+        return
+    end
+    if target == nil then
+        -- the "All Companions" tab draws this machine's global state, which the original setState writes before it orders each companion
+        local keyed = npc.ACTIONS_KEYED[group]
+        if not keyed.cycle then
+            npc.__privateSet(nil, group, action, enabled)
+        elseif enabled then
+            for other in pairs(keyed.actions) do npc.__privateSet(nil, group, other, other == action) end
+        end
+        for _, id in ipairs(MPMain_Sim_STOGETHER.PartyNpcIds()) do
+            peer_set_state(id, group, action, enabled)
+        end
+        return
+    end
+    if is_companion(target) then
+        local id = id_of(target)
+        local row = MPMain_Sim_STOGETHER.PartyRow(id)
+        local states = row and row.idiots and row.idiots[id]
+        if states then
+            local keyed = npc.ACTIONS_KEYED[group]
+            if keyed.cycle then
+                if enabled then
+                    for other in pairs(keyed.actions) do states[group][other] = other == action end
+                end
+            else
+                states[group][action] = enabled
+            end
+        end
+        if row and group == "movement" and action == "follow" and enabled then
+            row.follow_anchor = db.actor:id()
+        end
+        ask(id, group, action, enabled)
+    end
+end
+
+local function toggle_state(target, group, action)
+    if not npc.isStateful(group, action) then return end
+    return peer_set_state(target, group, action, not npc.ACTIONS_KEYED[group].toggle or not npc.getState(target, group, action))
+end
+
+local function move_to_point(target, position)
+    if is_companion(target) then
+        OnICustomScriptAction("at_useful_idiots_patch", "OnIdiotsMove", ISerialize({ id = id_of(target), x = position.x, y = position.y, z = position.z }), true, 0)
+    end
+end
+
+function Patch()
+    if not idiots_ui or not npc then return end
+    in_wheel("UpdateButtons")
+    in_wheel("OnClickButton")
+    if IIsHost() then
+        MPMain_Sim_STOGETHER.SquadRow = squad_row
+        npc.getState = seen_state(OLD_getState)
+        npc.setState = set_state
+        npc.setStates = function(...)
+            return pcall_with_restore(function() restoring = restoring + 1 end, function() restoring = restoring - 1 end, nil, nil, OLD_setStates, ...)
+        end
+        return
+    end
+    npc.getCompanions, npc.isCompanion = get_companions, is_companion
+    npc.getState, npc.setState, npc.toggleState = seen_state(get_state), peer_set_state, toggle_state
+    npc.moveToPoint = move_to_point
+    -- the mod splits a companion into its own squad with alife_create, which only the host does; the mod's own split runs on the host
+    npc.createOwnSquad = NOP
+end

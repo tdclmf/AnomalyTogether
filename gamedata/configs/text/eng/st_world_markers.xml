@@ -1,0 +1,291 @@
+<?xml version='1.0' encoding='windows-1251'?>
+<string_table>
+    <string id="ui_mcm_menu_world_markers">
+        <text>World Markers</text>
+    </string>
+    <string id="ui_mcm_menu_anomaly_together_world_markers">
+        <text>World Markers</text>
+    </string>
+
+
+
+    <string id="st_world_markers_seconds_short">
+        <text>sec.</text>
+    </string>
+
+    <string id="st_world_markers_enabled">
+        <text>On.</text>
+    </string>
+    <string id="st_world_markers_some">
+        <text>Only selected</text>
+    </string>
+    <string id="st_world_markers_disabled">
+        <text>Off.</text>
+    </string>
+
+
+
+    <string id="st_world_markers_personal_hint">
+        <text>Personal marker.</text>
+    </string>
+
+
+    <string id="st_world_markers_context_place_personal">
+        <text>Place personal marker</text>
+    </string>
+    <string id="st_world_markers_context_place_team">
+        <text>Place team marker</text>
+    </string>
+
+    <string id="st_world_markers_context_configure">
+        <text>Configure marker description</text>
+    </string>
+    <string id="st_world_markers_context_remove">
+        <text>Remove marker</text>
+    </string>
+
+    <string id="st_world_markers_editor_title">
+        <text>Marker description</text>
+    </string>
+    <string id="st_world_markers_editor_save">
+        <text>Save</text>
+    </string>
+    <string id="st_world_markers_editor_cancel">
+        <text>Cancel</text>
+    </string>
+
+
+
+    <string id="ui_mcm_world_markers_configure_in_game">
+        <text>Configure in game</text>
+    </string>
+    <string id="ui_mcm_world_markers_configure_in_game_desc">
+        <text>Allows configuring during the game.</text>
+    </string>
+
+
+
+    <string id="ui_mcm_world_markers_general_marker_opacity">
+        <text>[Global] Opacity:</text>
+    </string>
+
+
+    <string id="ui_mcm_world_markers_general_show_pda_tasks">
+        <text>[Quest] Show tasks:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_task_marker_size">
+        <text>[Quest] Icon size:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_task_text_size">
+        <text>[Quest] Text size:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_task_show_distance">
+        <text>[Quest] Distance?</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_show_task_description">
+        <text>[Quest] Description:</text>
+    </string>
+
+
+    <string id="ui_mcm_world_markers_general_personal_key">
+        <text>[Personal] Key:</text>
+    </string>
+	<string id="ui_mcm_world_markers_general_personal_key_desc">
+        <text>Anomaly Together -> World Markers</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_personal_marker_size">
+        <text>[Personal] Icon size:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_personal_text_size">
+        <text>[Personal] Text size:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_personal_show_distance">
+        <text>[Personal] Distance?</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_personal_r">
+        <text>[Personal] [Color] R:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_personal_g">
+        <text>[Personal] [Color] G:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_personal_b">
+        <text>[Personal] [Color] B:</text>
+    </string>
+
+
+    <string id="ui_mcm_world_markers_general_temporary_key">
+        <text>[Temporary] Key:</text>
+    </string>
+	<string id="ui_mcm_world_markers_general_temporary_key_desc">
+        <text>Anomaly Together -> World Markers</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_temporary_lifetime">
+        <text>[Temporary] Time:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_temporary_marker_size">
+        <text>[Temporary] Icon size:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_temporary_text_size">
+        <text>[Temporary] Text size:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_temporary_show_distance">
+        <text>[Temporary] Distance?</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_temporary_show_owner">
+        <text>[Temporary] Author?</text>
+    </string>
+
+
+
+    <string id="ui_mcm_world_markers_together_team_key">
+        <text>[Team] Key:</text>
+    </string>
+	<string id="ui_mcm_world_markers_together_team_key_desc">
+        <text>Anomaly Together -> World Markers</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_marker_size">
+        <text>[Team] Icon size:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_text_size">
+        <text>[Team] Text size:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_show_distance">
+        <text>[Team] Distance?</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_auto_color">
+        <text>[Team] [Color] Automatic?</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_r">
+        <text>[Team] [Color] R:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_g">
+        <text>[Team] [Color] G:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_b">
+        <text>[Team] [Color] B:</text>
+    </string>
+    <string id="ui_mm_menu_world_markers">
+        <text>World Markers</text>
+    </string>
+    <string id="ui_mm_menu_anomaly_together_world_markers">
+        <text>World Markers</text>
+    </string>
+    <string id="ui_mm_world_markers_configure_in_game">
+        <text>Configure in game</text>
+    </string>
+    <string id="ui_mm_world_markers_configure_in_game_desc">
+        <text>Allows configuring during the game.</text>
+    </string>
+    <string id="ui_mm_world_markers_general_marker_opacity">
+        <text>[Global] Opacity:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_show_pda_tasks">
+        <text>[Quest] Show tasks:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_task_marker_size">
+        <text>[Quest] Icon size:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_task_text_size">
+        <text>[Quest] Text size:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_task_show_distance">
+        <text>[Quest] Distance?</text>
+    </string>
+    <string id="ui_mm_world_markers_general_show_task_description">
+        <text>[Quest] Description:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_key">
+        <text>[Personal] Key:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_key_desc">
+        <text>Anomaly Together -> World Markers</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_marker_size">
+        <text>[Personal] Icon size:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_text_size">
+        <text>[Personal] Text size:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_show_distance">
+        <text>[Personal] Distance?</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_r">
+        <text>[Personal] [Color] R:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_g">
+        <text>[Personal] [Color] G:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_b">
+        <text>[Personal] [Color] B:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_key">
+        <text>[Temporary] Key:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_key_desc">
+        <text>Anomaly Together -> World Markers</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_lifetime">
+        <text>[Temporary] Time:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_marker_size">
+        <text>[Temporary] Icon size:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_text_size">
+        <text>[Temporary] Text size:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_show_distance">
+        <text>[Temporary] Distance?</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_show_owner">
+        <text>[Temporary] Author?</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_key">
+        <text>[Team] Key:</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_key_desc">
+        <text>Anomaly Together -> World Markers</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_marker_size">
+        <text>[Team] Icon size:</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_text_size">
+        <text>[Team] Text size:</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_show_distance">
+        <text>[Team] Distance?</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_auto_color">
+        <text>[Team] [Color] Automatic?</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_r">
+        <text>[Team] [Color] R:</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_g">
+        <text>[Team] [Color] G:</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_b">
+        <text>[Team] [Color] B:</text>
+    </string>
+</string_table>

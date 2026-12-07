@@ -1,0 +1,26 @@
+<string_table>
+
+	<string id="st_coop_transfer_invitation">
+		<text>Move to %s?</text>
+	</string>
+
+	<string id="st_coop_transfer_gather">
+		<text>The transition opens when every player is here</text>
+	</string>
+	<string id="st_coop_transfer_waiting">
+		<text>Waiting for players to move to %s: %s</text>
+	</string>
+	<string id="st_coop_transfer_committing">
+		<text>Moving to the next area...</text>
+	</string>
+	<string id="st_coop_transfer_busy">
+		<text>Another player has already started a transfer.</text>
+	</string>
+	<string id="st_coop_transfer_refused">
+		<text>That exit leads nowhere the host can reach.</text>
+	</string>
+	<string id="st_coop_transfer_cancelled">
+		<text>Level transfer cancelled.</text>
+	</string>
+
+</string_table>

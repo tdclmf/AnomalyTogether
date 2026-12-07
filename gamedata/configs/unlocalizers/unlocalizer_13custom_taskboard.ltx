@@ -1,0 +1,17 @@
+; как устроен этот файл и как добавить своё: _readme.ltx в этой папке
+; the board scan and the refresh cooldown, which a peer keeps and the host runs for each player
+[z_taskboard_data]
+last_refresh_time
+scan_nearby_npcs
+generate_tasks_for_npcs
+remove_duplicate_tasks
+
+; the money call underneath the mod's capture hook, and the bonus payout with its amount
+[z_taskboard_rare_bonus]
+orig_give_money
+finalize_capture
+calc_bonus
+
+; the task scripts the mod gives its own CreateTimeEvent
+[z_taskboard_overrides]
+OVERRIDABLE_SCRIPTS

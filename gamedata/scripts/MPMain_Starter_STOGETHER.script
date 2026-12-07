@@ -1,0 +1,124 @@
+-- MPMain_Starter_STOGETHER: a new character's chosen kit; the host takes it from the player's saved actor on join and creates it in the player's backpack, the peer waits for the items to arrive and runs the stock new-game handout, and the host's economy tier sizes the kit budget on the peer's character screen.
+
+local LOADOUTS = ini_file("items\\settings\\new_game_loadouts.ltx")
+local OLD_new_game_equippment = itms_manager.new_game_equippment
+
+local pending
+
+-- the ammo a firearm of a kit comes with: its section, how many rounds, and the type the loadout fixes for it (nil for anything else)
+function KitAmmo(section)
+    local ammo_class = ini_sys:r_string_ex(section, "ammo_class")
+    local slot, animation = ini_sys:r_float_ex(section, "slot"), ini_sys:r_float_ex(section, "animation_slot")
+    if not (ammo_class and slot and (slot == 0 and animation == 1 or slot == 1 or slot == 2)) then return end
+    local chosen = LOADOUTS:r_string_ex("ammo_type_per_wpn", section)
+    chosen = chosen and ini_sys:section_exist(chosen) and chosen or nil
+    local ammo = chosen or str_explode(ammo_class, ",")[1]
+    local box = ini_sys:r_float_ex(ammo, "box_size") or 50
+    return ammo, LOADOUTS:r_float_ex("ammo_count", ammo) or (box < 30 and 2 * box or box), chosen
+end
+
+-- what a character carries when nothing was picked: the fixed lines of the faction's loadout (the money is not an item)
+function FixedKit(faction)
+    local section = LOADOUTS:section_exist(faction .. "_loadout") and faction .. "_loadout" or "stalker_loadout"
+    local kit = {}
+    for i = 0, LOADOUTS:line_count(section) - 1 do
+        local _, item, value = LOADOUTS:r_line_ex(section, i, "", "")
+        if item ~= "cash" and str_explode(value, ",")[1] == "false" and ini_sys:section_exist(item) then kit[#kit + 1] = item end
+    end
+    return kit
+end
+
+local basic_outfits = {}
+
+-- the cheapest medium-tier suit of the faction; a faction with none (zombied) wears the stalkers'
+function BasicOutfit(faction)
+    if basic_outfits[faction] ~= nil then return basic_outfits[faction] or nil end
+    local basic, price
+    local function cheapest(community)
+        ini_sys:section_for_each(function(section)
+            if ini_sys:r_string_ex(section, "kind") ~= "o_medium" or ini_sys:r_string_ex(section, "community") ~= community then return end
+            local cost = ini_sys:r_float_ex(section, "cost") or 0
+            if cost > 0 and (not price or cost < price) then basic, price = section, cost end
+        end)
+    end
+    cheapest(faction)
+    if not basic then cheapest("stalker") end
+    basic_outfits[faction] = basic or false
+    return basic
+end
+
+-- HOST
+
+local function grant_kit(id)
+    local loadout = CoopManager:take_character_kit(id)
+    local player = level.object_by_id(id)
+    if loadout == "" then
+        local kit = se_load_var(id, nil, "starter_kit")
+        if not kit then return end
+        local ids = {}
+        for _, item_id in ipairs(kit.ids) do
+            local se_item = alife_object(item_id)
+            if se_item and se_item.parent_id == id then ids[#ids + 1] = item_id end
+        end
+        IRpcToActor(player, "MPMain_Starter_STOGETHER", "OnKit", ISerialize({ ids = ids, start_ammo = kit.start_ammo }))
+        return
+    end
+    local ids, start_ammo, boxes = {}, {}, {}
+    for _, section in ipairs(str_explode(loadout, ",")) do
+        if ini_sys:section_exist(section) then
+            local ammo, count, chosen = KitAmmo(section)
+            if ammo then boxes[ammo] = (boxes[ammo] or 0) + count end
+            local se_obj = alife_create_item(section, player)
+            ids[#ids + 1] = se_obj.id
+            if chosen then start_ammo[se_obj.id] = chosen end
+        end
+    end
+    for ammo, count in pairs(boxes) do
+        ids[#ids + 1] = alife_create_item(ammo, player, { ammo = count }).id
+    end
+    se_save_var(id, nil, "starter_kit", { ids = ids, start_ammo = start_ammo })
+    IRpcToActor(player, "MPMain_Starter_STOGETHER", "OnKit", ISerialize({ ids = ids, start_ammo = start_ammo }))
+end
+
+function OnKitEquipped()
+    se_save_var(CoopManager:RpcSender():id(), nil, "starter_kit", nil)
+end
+
+local function publish_economy_tier()
+    CoopManager:set_character_economy_tier(alife_storage_manager.get_state().diff_eco.type)
+end
+
+-- PEER
+
+local function finish_kit()
+    if next(pending) then return end
+    pending = nil
+    OLD_new_game_equippment()
+    OnICustomScriptAction("MPMain_Starter_STOGETHER", "OnKitEquipped", "", true, 0)
+end
+
+function OnKit(data)
+    alife_storage_manager.get_state().start_wpn_ammo = data.start_ammo
+    pending = {}
+    for _, id in ipairs(data.ids) do
+        pending[id] = true
+    end
+    db.actor:iterate_inventory(function(_, item) pending[item:id()] = nil end, nil)
+    finish_kit()
+end
+
+local function kit_item_taken(item)
+    if not pending then return end
+    pending[item:id()] = nil
+    finish_kit()
+end
+
+function Patch()
+    if IIsHost() then
+        RegisterScriptCallback("actor_on_first_update", publish_economy_tier)
+        RegisterScriptCallback("coop_player_joined", grant_kit)
+        return
+    end
+    RegisterScriptCallback("actor_on_item_take", kit_item_taken)
+    RegisterScriptCallback("actor_on_net_destroy", function() pending = nil end)
+end

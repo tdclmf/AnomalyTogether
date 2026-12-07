@@ -1,0 +1,269 @@
+-- Inventory actions: a peer runs them itself, makes its items through its reserved object ids and reports its items' state to the host.
+
+local OLD_play_item_fx = actor_effects.play_item_fx
+local OLD_counter = utils_ui.UICellItem.Add_Counter
+local OLD_save_var = se_save_var
+local OLD_attach_scope = item_weapon.attach_scope
+local OLD_detach_scope = item_weapon.detach_scope
+local OLD_remove_process = itms_manager.ItemProcessor.Remove_Process
+local OLD_disassembly = item_parts.func_disassembly
+
+local replacing -- peer: the slot and section of the weapon whose scope change is being made, which the new weapon returns to
+
+-- a scope change replaces the weapon by a clone, and the clone arrives in the pack
+local function weapon_taken(item)
+    if not replacing or item:section() ~= replacing.section then return end
+    local slot = replacing.slot
+    replacing = nil
+    local held = db.actor:item_in_slot(slot)
+    if not held or held:id() ~= item:id() then db.actor:move_to_slot(item, slot) end
+end
+
+local function replace_in_slot(weapon, section)
+    if not section or not ini_sys:section_exist(section) then return end
+    for slot = 1, 4 do
+        local held = db.actor:item_in_slot(slot)
+        if held and held:id() == weapon:id() then replacing = { slot = slot, section = section } end
+    end
+end
+
+-- the data a provider keeps for an item in its own tables: name -> { read(item) -> table or nil, write(item, table, save) }
+-- save is the stock se_save_var: a write made here is the host's data arriving, which must not be sent back
+local DATA = {}
+
+function Declare(name, read, write)
+    DATA[name] = { read = read, write = write }
+end
+
+-- what a provider's record of each item was when it was last sent or received, so that only a change is sent: name -> item id -> text
+local sent = {}
+
+local function bucket(name)
+    sent[name] = sent[name] or {}
+    return sent[name]
+end
+
+-- the record arrived from the host or the previous holder: it is not sent back
+function Remember(name, id, record)
+    bucket(name)[id] = ISerialize(record)
+end
+
+-- true once for each new content of the record
+function Changed(name, id, record)
+    local text = ISerialize(record)
+    local by_id = bucket(name)
+    if by_id[id] == text then return false end
+    by_id[id] = text
+    return true
+end
+
+function SyncIfChanged(name, item, record)
+    if Changed(name, item:id(), record) then item:net_sync() end
+end
+
+local function forget_all() sent = {} end
+
+local function forget_item(server)
+    for _, by_id in pairs(sent) do by_id[server.id] = nil end
+end
+
+-- A stacked ammo child's round count is stored when the cell is built.
+-- Updating its native item or redrawing the cell does not replace that cached value.
+function RefreshAmmoCell(item)
+    local gui = ui_inventory.GUI
+    if not gui or not gui:IsShown() then return end
+    for _, container in pairs(gui.CC or {}) do
+        local cell = container:GetCell_ID(item:id())
+        if cell and cell.section == item:section() then
+            if cell.childs and cell.childs[item:id()] ~= nil then
+                cell.childs[item:id()] = item:ammo_get_count()
+            end
+            cell:Update()
+        end
+    end
+end
+
+-- the player's own screen plays the hand animation of a host-run item action
+function OnPlayFx(data)
+    OLD_play_item_fx(data.name)
+end
+
+-- a peer cannot make the parts in a body's inventory: the host disassembles the body's item as the player
+function OnDisassembly(data)
+    if not IIsHost() then return end
+    local obj, tool = level.object_by_id(data.id), level.object_by_id(data.tool)
+    if not (obj and tool) then return end
+    local disassemble = IsWeapon(obj) and item_parts.disassembly_weapon
+        or (IsOutfit(obj) or IsHeadgear(obj)) and item_parts.disassembly_outfit or item_parts.disassembly_item
+    IRunAs(CoopManager:RpcSender(), nil, disassemble, obj, tool)
+end
+
+local function on_body(item)
+    local parent = item:parent()
+    return parent and parent:id() ~= db.actor:id() and not IsInvbox(parent)
+end
+
+-- the provider's own warnings (no tool, the key not held) stay on the peer: they are the ones that end the stock call before it makes a part
+local function disassembly(obj, obj_d)
+    if not on_body(obj) then return OLD_disassembly(obj, obj_d) end
+    local tool = obj_d or item_parts.get_suitable_dtool(obj)
+    if not item_parts.is_suitable_dtool(obj, tool) or ui_options.get("control/general/disassembly_warning") and not item_parts.d_flag then
+        return OLD_disassembly(obj, obj_d)
+    end
+    OnICustomScriptAction("MPMain_Items_STOGETHER", "OnDisassembly", ISerialize({ id = obj:id(), tool = tool:id() }), true, 0)
+end
+
+-- a peer cannot make the scope and the new weapon in a body's inventory either: the host detaches it as the player
+function OnDetachScope(data)
+    if not IIsHost() then return end
+    local weapon = level.object_by_id(data.id)
+    local holder = weapon and weapon:parent()
+    if not holder or IsPlayer(holder:id()) and holder:alive() then return end -- another player took it first
+    IRunAs(CoopManager:RpcSender(), nil, item_weapon.detach_scope, weapon)
+end
+
+-- the window shows the host's change to a body once redrawn, after the old weapon is gone
+local function redraw_after_swap(id)
+    local window = ui_inventory.GUI
+    if not (window and window:IsShown()) then return true end
+    if level.object_by_id(id) then return false end
+    window:On_Item_Update()
+    return true
+end
+
+local function detach_scope(weapon)
+    if on_body(weapon) then
+        OnICustomScriptAction("MPMain_Items_STOGETHER", "OnDetachScope", ISerialize({ id = weapon:id() }), true, 0)
+        CreateTimeEvent("coop_body_scope", weapon:id(), 0, redraw_after_swap, weapon:id())
+        return
+    end
+    replace_in_slot(weapon, ini_sys:r_string_ex(weapon:section(), "parent_section"))
+    OLD_detach_scope(weapon)
+end
+
+-- A pack is drawn with the live counts of its boxes, and a box with no rounds never stays in the pack: a native reload or a stock script
+-- that spends the last round leaves it at zero.
+local function ammo_counter(self, xml, item, section)
+    if self.showcase == 0 and IsItem("ammo", section) then
+        if item and item:ammo_get_count() == 0 then alife_release(item) end
+        for id in pairs(self.childs or {}) do
+            local child = level.object_by_id(id)
+            local count = child and child:ammo_get_count() or 0
+            self.childs[id] = count
+            if child and count == 0 then alife_release(child) end
+        end
+    end
+    return OLD_counter(self, xml, item, section)
+end
+
+-- the stock ammo wheel window and its ammo cache outlive the session that built them
+local function close_ammo_wheel()
+    if not item_weapon.GUI then return end
+    item_weapon.GUI:Close()
+    item_weapon.GUI = nil
+end
+
+local function retire_weapon_session()
+    close_ammo_wheel()
+    item_weapon.clear_cache()
+end
+
+-- a new item of one use in this player's pack; returns its id
+function create_single_use(section, condition)
+    local server_item = alife_create(section, db.actor, true, false)
+    if not server_item then return end
+    server_item.remaining_uses, server_item.condition = 1, condition
+    -- on the host registering deletes this object and spawns another: the id is read from what comes back
+    local registered = alife():register(server_item)
+    if registered then return registered.id end
+end
+
+local function separate_item(item)
+    local uses = item:get_remaining_uses()
+    if uses and uses > 1 and create_single_use(item:section(), item:condition()) then
+        item:set_remaining_uses(uses - 1)
+    end
+end
+
+-- mods change what a body carries after the death: the players get the settled items a second later
+-- armor parts are rolled here first, or each player who looks at the body rolls its own
+local function sync_body(id)
+    local npc = level.object_by_id(id)
+    if npc then
+        npc:iterate_inventory(function(_, item)
+            if IsOutfit(item) or IsHeadgear(item) then item_parts.evaluate_parts(item) end
+            item:net_sync()
+        end, npc)
+    end
+    return true
+end
+
+function Patch()
+    for _, event in ipairs({ "on_game_load", "actor_on_net_destroy", "on_level_changing" }) do
+        RegisterScriptCallback(event, forget_all)
+    end
+    RegisterScriptCallback("actor_on_net_destroy", retire_weapon_session)
+    RegisterScriptCallback("on_level_changing", retire_weapon_session)
+    RegisterScriptCallback("on_screen_resolution_changed", close_ammo_wheel)
+    RegisterScriptCallback("game_object_on_net_destroy", item_weapon.clear_cache)
+    RegisterScriptCallback("server_entity_on_unregister", forget_item)
+    bind_item.func_separate = separate_item
+    Declare("parts", function(item) return se_load_var(item:id(), nil, "parts") end,
+        function(item, value, save) save(item:id(), nil, "parts", value) end)
+    utils_ui.UICellItem.Add_Counter = ammo_counter
+    _G.se_save_var = function(id, name, key, value)
+        OLD_save_var(id, name, key, value)
+        if not DATA[key] then return end
+        local item = level.object_by_id(id)
+        if item then item:net_sync() end
+    end
+    if IIsHost() then
+        RegisterScriptCallback("npc_on_death_callback", function(npc) CreateTimeEvent("coop_body_items", npc:id(), 1, sync_body, npc:id()) end)
+        actor_effects.play_item_fx = function(name)
+            if db.actor:id() == 0 then return OLD_play_item_fx(name) end
+            IRpcToActor(db.actor, "MPMain_Items_STOGETHER", "OnPlayFx", ISerialize({ name = name }))
+        end
+        return
+    end
+
+    itms_manager.ItemProcessor.Remove_Process = function(self, id, mark, str)
+        if mark == "~" then return end
+        OLD_remove_process(self, id, mark, str)
+    end
+    item_parts.func_disassembly = disassembly
+    item_weapon.attach_scope = function(scope, weapon)
+        replace_in_slot(weapon, weapon:section() .. "_" .. scope:section())
+        OLD_attach_scope(scope, weapon)
+    end
+    item_weapon.detach_scope = detach_scope
+    RegisterScriptCallback("actor_on_item_take", weapon_taken)
+end
+
+-- ENGINE
+
+-- the engine asks for the data the providers keep for an item, to send it with the item's state
+function PackExtras(id)
+    local item = level.object_by_id(id)
+    local extras
+    for name, handler in pairs(DATA) do
+        local value = item and handler.read(item)
+        if value ~= nil then
+            extras = extras or {}
+            extras[name] = value
+        end
+    end
+    return extras and ISerialize(extras) or ""
+end
+
+-- the engine has applied an item's state; what is left is the providers' data and the item's cell
+function StateApplied(id, extras)
+    local item = level.object_by_id(id)
+    if not item then return end
+    if extras ~= "" then
+        for name, value in pairs(load("return " .. extras)()) do
+            DATA[name].write(item, value, OLD_save_var)
+        end
+    end
+    -- a state arriving after the window drew the item (a corpse's or a trader's stock) is redrawn too, from the written data
+    RefreshAmmoCell(item)
+end

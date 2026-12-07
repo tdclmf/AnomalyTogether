@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+  <string id="ui_mm_anomaly_together_at_game_transfer_mode"><text>Обычные переходы между локациями</text></string>
+  <string id="ui_mm_anomaly_together_at_game_transfer_mode_desc"><text>Режим выбирает хост. «Сразу» переносит всех, когда один игрок входит в переход. «Все рядом с переходом» ждёт всех подключённых игроков в штатном радиусе перехода. Для быстрого перемещения действуют отдельные правила.</text></string>
+  <string id="st_at_transfer_immediate"><text>Сразу</text></string>
+  <string id="st_at_transfer_everyone_near"><text>Все рядом с переходом</text></string>
+</string_table>

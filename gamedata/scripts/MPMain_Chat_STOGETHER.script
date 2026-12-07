@@ -1,0 +1,153 @@
+-- MPMain_Chat_STOGETHER: text chat between players; the stock chat window does not exist in the co-op build.
+
+local GUI
+local taken = {} -- pending releases; false for the key that opened the chat without typing
+
+class "ChatBox" (CUIScriptWnd)
+
+function ChatBox:__init() super()
+    self.lines = {}
+    self:SetAutoDelete(true)
+    self:AllowWorkInPause(true)
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+
+    local xml = CScriptXmlInit()
+    xml:ParseFile("chatbox.xml")
+
+    local chat = xml:InitStatic("main_chat", self)
+    xml:InitFrame("main_chat:frame_base", chat)
+    self.chat_input = xml:InitEditBox("main_chat:chat_input", chat)
+    self:Register(self.chat_input, "chat_input")
+    self:AddCallback("chat_input", ui_events.EDIT_TEXT_COMMIT, self.OnCommit, self)
+
+    for i = 0, 12 do
+        local txt = xml:InitTextWnd("main_chat:chat_txt", chat)
+        local pos = txt:GetWndPos()
+        pos.y = pos.y + 20 * i
+        txt:SetWndPos(pos)
+        self.lines[i] = txt
+    end
+end
+
+function ChatBox:AddMessage(text)
+    for i = 0, #self.lines - 1 do
+        self.lines[i]:SetText(self.lines[i + 1]:GetText())
+    end
+    self.lines[#self.lines]:SetText(text)
+end
+
+function ChatBox:Open()
+    self:ShowDialog(false)
+    self.chat_input:SetText("")
+    self.chat_input:CaptureFocus(true)
+end
+
+function ChatBox:Close()
+    self.chat_input:CaptureFocus(false)
+    self:HideDialog()
+end
+
+function ChatBox:OnCommit()
+    local text = self.chat_input:GetText()
+    self:Close()
+    if text:find("%S") then
+        local line = db.actor:character_name() .. "> " .. text
+        news_manager.send_tip(db.actor, line, nil, nil, 10000)
+        self:AddMessage(line)
+        OnICustomScriptAction("MPMain_Chat_STOGETHER", "OnChat", string.format("%q", text), false)
+    end
+end
+
+function ChatBox:OnKeyboard(dik, action)
+    if action == ui_events.WINDOW_KEY_PRESSED and dik == DIK_keys.DIK_ESCAPE then
+        self:Close()
+        return true
+    elseif action == ui_events.WINDOW_KEY_PRESSED and (dik == DIK_keys.DIK_RETURN or dik == DIK_keys.DIK_NUMPADENTER) then
+        self:OnCommit()
+        return true
+    end
+    return CUIScriptWnd.OnKeyboard(self, dik, action)
+end
+
+-- engine broadcasts to everyone but the sender, so the sender's own line is added locally in OnCommit
+function OnChat(msg)
+    -- a line can arrive while this player's actor spawns, before its first update builds the box
+    if not GUI then return end
+    local line = CoopManager:RpcSender():character_name() .. "> " .. msg
+    news_manager.send_tip(db.actor, line, nil, nil, 10000)
+    GUI:AddMessage(line)
+end
+
+-- a line from the game itself, not from a player
+function AddLine(line)
+    if GUI then GUI:AddMessage(line) end
+end
+
+local function actor_on_net_destroy()
+    taken = {}
+    if GUI then
+        GUI:Close()
+        GUI = nil
+    end
+end
+
+-- The edit box handles all three keyboard events directly, before gameplay callbacks.
+-- A key pressed before the box opened (W while walking) is released to the game, or its action would never stop.
+local function chat_input(old, pressed)
+    return function(dik, bind, dis)
+        if GUI and GUI:IsShown() then
+            if pressed then
+                taken[dik] = true
+                if dik < DIK_keys.MOUSE_1 then GUI:OnKeyboard(dik, ui_events.WINDOW_KEY_PRESSED) end
+            elseif pressed == false then
+                if taken[dik] == nil then return not device():is_paused() and old(dik, bind, dis) end
+                taken[dik] = nil
+                if dik < DIK_keys.MOUSE_1 then GUI:OnKeyboard(dik, ui_events.WINDOW_KEY_RELEASED) end
+            elseif taken[dik] and dik < DIK_keys.MOUSE_1 then
+                GUI:OnKeyboardHold(dik)
+            end
+            return true
+        end
+        -- the release and the hold of a key the box took stay with the box once it has closed
+        if taken[dik] ~= nil and not pressed then
+            if pressed == false then taken[dik] = nil end
+            return true
+        end
+        if pressed and not dis and GUI and (bind == key_bindings.kCHAT or bind == key_bindings.kCHAT_TEAM) then
+            taken[dik] = false
+            GUI:Open()
+            return true
+        end
+        return not device():is_paused() and old(dik, bind, dis)
+    end
+end
+
+function OnDemoInput(dik, bind, action)
+    if not GUI then return false end
+    if not GUI:IsShown() and taken[dik] == nil and (action ~= ui_events.WINDOW_KEY_PRESSED
+        or bind ~= key_bindings.kCHAT and bind ~= key_bindings.kCHAT_TEAM) then return false end
+    if action == ui_events.WINDOW_KEY_PRESSED then level.press_action(dik)
+    elseif action == ui_events.WINDOW_KEY_RELEASED then level.release_action(dik)
+    else level.hold_action(dik) end
+    return true
+end
+
+-- The chat key is the stock "Chat" binding (kb_chat), set in Controls or in the AT options. Before it was the console variable coop_chat_key:
+-- a player who still has one gets it as the binding, once, unless Controls already has a chat key.
+local function adopt_legacy_chat_key()
+    local legacy = get_console():get_integer("coop_chat_key")
+    if legacy == 0 then return end
+    exec_console_cmd("coop_chat_key 0")
+    local name = bind_to_dik(key_bindings.kCHAT) == 0 and dik_to_keyname(legacy, false)
+    if name then exec_console_cmd("bind chat " .. name) end
+    exec_console_cmd("cfg_save")
+end
+
+function Patch()
+    adopt_legacy_chat_key()
+    level_input.on_key_press = chat_input(level_input.on_key_press, true)
+    level_input.on_key_release = chat_input(level_input.on_key_release, false)
+    level_input.on_key_hold = chat_input(level_input.on_key_hold)
+    RegisterScriptCallback("actor_on_first_update", function() GUI = ChatBox() end)
+    RegisterScriptCallback("actor_on_net_destroy", actor_on_net_destroy)
+end

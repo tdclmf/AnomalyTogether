@@ -1,0 +1,14 @@
+; Fair Autocomplete: completes and cancels the tasks of the host's one task chain from the kills the host's world reports, so a peer runs neither the loop nor the tracker
+@[z_fair_autocomplete_core]
+actor_on_first_update = actor_on_first_update
+save_state = save_state
+load_state = load_state
+
+@[fair_autocomplete_kill_tracker]
+npc_on_death_callback = npc_on_death_callback
+monster_on_death_callback = monster_on_death_callback
+npc_on_hit_callback = npc_on_hit_callback
+monster_on_hit_callback = monster_on_hit_callback
+actor_on_weapon_fired = actor_on_weapon_fired_callback
+save_state = save_state
+load_state = load_state

@@ -1,0 +1,606 @@
+-- Waypoints (PAW): the group has one waypoint and one set of pins, and any player may change any of them. A pin is a mark on a server object and a point on bare ground is a script zone only the host can make, so a player asks the host for what changes the set and the host tells everybody the result.
+
+local TASK = "task_placeable_waypoint"
+local CLEAR_DISTANCE = 5 -- the provider's own distance at which a reached waypoint is cleared
+
+local OLD_add_mapspot = tasks_placeable_waypoints and tasks_placeable_waypoints.add_mapspot
+local OLD_cancel_task = tasks_placeable_waypoints and tasks_placeable_waypoints.cancel_task
+local OLD_do_paw_action = tasks_placeable_waypoints and tasks_placeable_waypoints.do_paw_action
+local OLD_execute_context_menu_option = tasks_placeable_waypoints and tasks_placeable_waypoints.execute_context_menu_option
+local OLD_func_lock_pin = tasks_placeable_waypoints and tasks_placeable_waypoints.func_lock_pin
+local OLD_func_pn_clr = tasks_placeable_waypoints and tasks_placeable_waypoints.func_pn_clr
+local OLD_func_unlock_pin = tasks_placeable_waypoints and tasks_placeable_waypoints.func_unlock_pin
+local OLD_pin_accept = tasks_placeable_waypoints and tasks_placeable_waypoints.UIPinSettingsWnd.OnAccept
+local OLD_remove_mapspot = tasks_placeable_waypoints and tasks_placeable_waypoints.remove_mapspot
+local OLD_set_current_waypoint = tasks_placeable_waypoints and tasks_placeable_waypoints.set_current_waypoint
+local OLD_set_pin_persistence = tasks_placeable_waypoints and tasks_placeable_waypoints.set_pin_persistence
+local OLD_waypoint_accept = tasks_placeable_waypoints and tasks_placeable_waypoints.UIWPSettings.OnAccept
+local OLD_dotip = utils_catspaw_common and utils_catspaw_common.dotip
+local OLD_open_pin_settings = tasks_placeable_waypoints and tasks_placeable_waypoints.open_pin_settings
+local OLD_ping_area_around = tasks_placeable_waypoints and tasks_placeable_waypoints.ping_area_around
+local HANDLERS = {}
+local ping -- host: the spots of the ping being made
+local next_pin = 0 -- peer: when the next quick pin may be dropped
+local sent = {} -- host: each pin as the others last got it
+local sent_waypoint -- host: the waypoint as the others last got it
+local shared = {} -- peer: the pins the host has told about; the others are this player's own
+local waiting = {} -- peer: the pins told about whose server object is not here yet
+local ground -- peer: the point of the last click on bare ground
+
+-- HOST
+
+-- the provider's tips (no last waypoint, ...) go to the screen of db.actor, which is the host's: the player whose request raised one gets it
+local function dotip(text, dur, src, beep, icon, snd)
+    local sender = CoopManager:RpcSender()
+    if sender:id() == 0 then return OLD_dotip(text, dur, src, beep, icon, snd) end
+    IRpcToActor(sender, "at_waypoints_patch", "OnTip", ISerialize({ text = text, dur = dur, src = src, beep = beep, icon = icon, snd = snd }))
+end
+
+local function row(id, pin)
+    local se = alife_object(id)
+    if se then
+        return { id = id, name = pin.name, text = pin.text, icon = pin.icon, colors = pin.colors,
+            custom = pin.custom_colors, locked = pin.locked, quick = pin.quick, backpack = pin.backpack,
+            permanent = pin.cleanup == nil }
+    end
+end
+
+local function share_pin(id)
+    local pin = tasks_placeable_waypoints.pins[id]
+    local current = pin and row(id, pin)
+    local text = current and ISerialize(current)
+    if sent[id] ~= text then
+        sent[id] = text
+        CoopManager:rpc_all("at_waypoints_patch", "OnPins", ISerialize({ rows = { current }, gone = { not current and id or nil } }))
+    end
+end
+
+local function waypoint_text()
+    local paw = tasks_placeable_waypoints
+    local waypoint = paw.placed_waypoint
+    return ISerialize({ wp = waypoint and { id = waypoint.id, name = waypoint.name, title = paw.custom_name, descr = paw.custom_desc } })
+end
+
+local function share_waypoint()
+    local text = waypoint_text()
+    if sent_waypoint ~= text then
+        sent_waypoint = text
+        CoopManager:rpc_all("at_waypoints_patch", "OnWaypoint", text)
+    end
+end
+
+local function add_mapspot(text, id, icon)
+    local done = OLD_add_mapspot(text, id, icon)
+    if ping then
+        ping.text, ping.icon = text, icon
+        ping.ids[#ping.ids + 1] = id
+    end
+    share_pin(id)
+    return done
+end
+
+-- a ping is a grid of spots on script zones, which only the host makes: the host tells everybody the zones
+local function ping_area_around(obj)
+    ping = { ids = {} }
+    OLD_ping_area_around(obj)
+    CoopManager:rpc_all("at_waypoints_patch", "OnPing", ISerialize(ping))
+    ping = nil
+end
+
+local function remove_mapspot(id, icon)
+    local done = OLD_remove_mapspot(id, icon)
+    share_pin(id)
+    return done
+end
+
+local function set_pin_persistence(id, ...)
+    local done = OLD_set_pin_persistence(id, ...)
+    share_pin(id)
+    return done
+end
+
+local function func_lock_pin(args)
+    OLD_func_lock_pin(args)
+    share_pin(args.id)
+end
+
+local function func_unlock_pin(args)
+    OLD_func_unlock_pin(args)
+    share_pin(args.id)
+end
+
+local function func_pn_clr(args)
+    OLD_func_pn_clr(args)
+    for id in pairs(sent) do
+        if not tasks_placeable_waypoints.pins[id] then
+            share_pin(id)
+        end
+    end
+end
+
+local function pin_accepted(self)
+    local id = self.pin_id
+    -- another player may have removed the pin while its settings were open
+    if not tasks_placeable_waypoints.pins[id] then return self:Close() end
+    OLD_pin_accept(self)
+    share_pin(id)
+end
+
+local function waypoint_accepted(self)
+    OLD_waypoint_accept(self)
+    share_waypoint()
+end
+
+-- the provider releases the zone of the new waypoint when the old one was a zone; the old one is let go instead
+local function set_current_waypoint(se)
+    local paw = tasks_placeable_waypoints
+    local previous = paw.placed_waypoint
+    paw.waypoint_is_scriptzone = false
+    OLD_set_current_waypoint(se)
+    paw.waypoint_is_scriptzone = se:section_name() == "script_zone"
+    if previous and previous.id ~= se.id and not paw.pins[previous.id] then
+        paw.set_pingspot_persistence(previous.id, false)
+    end
+    share_waypoint()
+end
+
+local function cancel_task()
+    local done = OLD_cancel_task()
+    share_waypoint()
+    return done
+end
+
+-- a waypoint is reached when any player is at it
+local function check_waypoint_proximity(id)
+    local se = id and alife_object(id)
+    if se and se.online then
+        for _, player in pairs(CoopManager:Players()) do
+            if se.position:distance_to(player:position()) <= CLEAR_DISTANCE then
+                tasks_placeable_waypoints.toggle_waypoint(false)
+                return
+            end
+        end
+    end
+end
+
+-- a server object the player means, or a script zone made at the point on the ground he means
+local function target(data)
+    if data.id then return alife_object(data.id) end
+    local pos = data.pos
+    local vertex = game_graph():vertex(pos.gv)
+    local at = vector():set(pos.x, pos.y, pos.z)
+    local lv = alife():level_name(vertex:level_id()) == level.name() and level.vertex_id(at) or vertex:level_vertex_id()
+    return tasks_placeable_waypoints.register_script_zone(at, lv, pos.gv)
+end
+
+function HANDLERS.wp_set(actor, data)
+    local se = target(data)
+    if se then
+        OLD_do_paw_action(db.actor:get_task(TASK, true) and "wp_mov" or "wp_set", se)
+    end
+end
+HANDLERS.wp_mov = HANDLERS.wp_set
+
+function HANDLERS.wp_del()
+    OLD_do_paw_action("wp_del")
+end
+
+function HANDLERS.toggle(_, data)
+    tasks_placeable_waypoints.toggle_waypoint(data.force)
+end
+
+-- the name and description the waypoint shows, and whether it is on
+function HANDLERS.wp_settings(_, data)
+    local paw = tasks_placeable_waypoints
+    paw.custom_name, paw.custom_desc = data.name or nil, data.description or nil
+    if paw.waypoint_active ~= data.active then
+        paw.toggle_waypoint(data.active)
+    end
+    share_waypoint()
+end
+
+-- the convert sets the pin's backpack flag after its spot is added, so the pin goes out again
+function HANDLERS.pn_add(actor, data)
+    local paw = tasks_placeable_waypoints
+    local se = target(data)
+    if se and not paw.pins[se.id] then
+        IRunAs(actor, nil, OLD_do_paw_action, data.act, se, data.code)
+        if paw.pins[se.id] then
+            share_pin(se.id)
+            IRpcToActor(actor, "at_waypoints_patch", "OnPinSettings", ISerialize({ id = se.id }))
+        end
+    end
+end
+HANDLERS.convert_to_pin = HANDLERS.pn_add
+
+function HANDLERS.mping(_, data)
+    OLD_do_paw_action("mping", alife_object(data.id))
+end
+
+-- a pin dropped where the player stands or on what he looks at
+local function drop_pin(se, icon, quick)
+    local paw = tasks_placeable_waypoints
+    paw.init_new_pin(se.id, se:name(), game.translate_string("st_paw_pin_quick_name"), icon)
+    local pin = paw.pins[se.id]
+    if pin then
+        pin.quick = quick
+        paw.add_mapspot(pin.text, se.id, icon)
+    end
+end
+
+function HANDLERS.quick(actor, data)
+    local paw = tasks_placeable_waypoints
+    local se = target(data)
+    if se and not paw.pins[se.id] then
+        IRunAs(actor, nil, drop_pin, se, data.icon or paw.map_pin_icon, data.quick)
+    end
+end
+
+-- a pin that is locked goes off the map as well: the player asked for it
+function HANDLERS.pn_del(_, data)
+    if tasks_placeable_waypoints.pins[data.id] then
+        OLD_do_paw_action("pn_del", nil, nil, { id = data.id, syscall = true })
+    end
+end
+
+function HANDLERS.lock_pin(_, data)
+    OLD_do_paw_action("lock_pin", nil, nil, { id = data.id })
+end
+
+function HANDLERS.unlock_pin(_, data)
+    OLD_do_paw_action("unlock_pin", nil, nil, { id = data.id })
+end
+
+function HANDLERS.pn_clr()
+    OLD_do_paw_action("pn_clr")
+end
+
+-- the pins within reach of the player
+function HANDLERS.pn_nearby(actor)
+    for id in pairs(tasks_placeable_waypoints.pins) do
+        local se = alife_object(id)
+        if se and se.position:distance_to(actor:position()) <= tasks_placeable_waypoints.pin_clear_radius then
+            OLD_do_paw_action("pn_del", nil, nil, { id = id })
+        end
+    end
+end
+
+function HANDLERS.pin_set(_, data)
+    local paw = tasks_placeable_waypoints
+    local id = data.id
+    local pin = paw.pins[id]
+    if not pin then return end -- another player removed it before this edit arrived
+    local old_icon = pin.icon
+    pin.text, pin.icon, pin.colors = data.text, data.icon, data.colors
+    pin.custom_colors, pin.locked = data.custom, data.locked
+    paw.set_pin_persistence(id, data.permanent)
+    paw.change_mapspot(paw.get_tooltip_for_pin(id), id, data.icon, old_icon)
+end
+
+-- the action is a menu action of the provider, or one of the few the menu does not have
+function Do(data)
+    if not IIsHost() then return end
+    HANDLERS[data.act](CoopManager:RpcSender(), data)
+end
+
+function RequestPins()
+    if not IIsHost() then return end
+    local actor = CoopManager:RpcSender()
+    local rows = {}
+    for id, pin in pairs(tasks_placeable_waypoints.pins) do
+        rows[#rows + 1] = row(id, pin)
+    end
+    IRpcToActor(actor, "at_waypoints_patch", "OnPins", ISerialize({ rows = rows, gone = {} }))
+    IRpcToActor(actor, "at_waypoints_patch", "OnWaypoint", waypoint_text())
+end
+
+-- PEER
+
+function OnTip(data)
+    OLD_dotip(data.text, data.dur, data.src, data.beep, data.icon, data.snd)
+end
+
+-- the spots hang on the script zones, which come by the native sync and are gone with the ping: what has not come in time is skipped
+function OnPing(data)
+    if IIsHost() then return end
+    local paw = tasks_placeable_waypoints
+    local ids, deadline = data.ids, time_global() + 10000
+    paw.play_ui_sound("catspaw\\paw_ping")
+    CreateTimeEvent("at_waypoints_patch", "ping" .. time_global(), 0, function()
+        for i = #ids, 1, -1 do
+            if alife_object(ids[i]) then
+                paw.add_mapspot(data.text, ids[i], data.icon)
+                table.remove(ids, i)
+            end
+        end
+        return #ids == 0 or time_global() > deadline
+    end)
+end
+
+local function apply(r)
+    local paw = tasks_placeable_waypoints
+    shared[r.id] = true
+    local pin = paw.pins[r.id]
+    if not pin then
+        paw.init_new_pin(r.id, r.name, r.text, r.icon)
+        pin = paw.pins[r.id]
+    end
+    local old_icon = pin.icon
+    pin.name, pin.text, pin.icon, pin.colors = r.name, r.text, r.icon, r.colors
+    pin.custom_colors, pin.locked, pin.quick, pin.backpack = r.custom, r.locked, r.quick, r.backpack
+    pin.cleanup = not r.permanent and 1 or nil
+    paw.change_mapspot(paw.get_tooltip_for_pin(r.id), r.id, r.icon, old_icon)
+end
+
+function OnPins(data)
+    if IIsHost() then
+        return
+    end
+    for _, r in ipairs(data.rows) do
+        -- the pin's server object comes by the native sync, which can be later than this message
+        if alife_object(r.id) then
+            apply(r)
+        else
+            waiting[r.id] = true
+            CreateTimeEvent("at_waypoints_patch", "pin" .. r.id, 0, function()
+                if not waiting[r.id] then return true end
+                if not alife_object(r.id) then return false end
+                waiting[r.id] = nil
+                apply(r)
+                return true
+            end)
+        end
+    end
+    for _, id in ipairs(data.gone) do
+        shared[id], waiting[id] = nil, nil
+        tasks_placeable_waypoints.func_pn_del({ id = id, syscall = true })
+    end
+end
+
+-- the settings window opens on the pin the host has just made, once the pin is here
+function OnPinSettings(data)
+    if IIsHost() then return end
+    local paw = tasks_placeable_waypoints
+    if paw.pins[data.id] or not waiting[data.id] then
+        return paw.open_pin_settings(data.id)
+    end
+    CreateTimeEvent("at_waypoints_patch", "settings" .. data.id, 0, function()
+        if waiting[data.id] then return false end
+        if paw.pins[data.id] then paw.open_pin_settings(data.id) end
+        return true
+    end)
+end
+
+function OnWaypoint(data)
+    if IIsHost() then
+        return
+    end
+    local paw = tasks_placeable_waypoints
+    local previous = paw.placed_waypoint
+    if previous then
+        level.map_remove_object_spot(previous.id, paw.waypoint_mapspot)
+    end
+    local waypoint = data.wp
+    paw.placed_waypoint = waypoint and { id = waypoint.id, name = waypoint.name }
+    paw.waypoint_active = waypoint ~= nil
+    if waypoint then
+        paw.custom_name, paw.custom_desc = waypoint.title, waypoint.descr
+        if alife_object(waypoint.id) then
+            level.map_add_object_spot(waypoint.id, paw.waypoint_mapspot, "")
+        end
+    end
+end
+
+local function request(data)
+    OnICustomScriptAction("at_waypoints_patch", "Do", ISerialize(data), true, 0)
+end
+
+local function point(pos)
+    return { x = pos.x, y = pos.y, z = pos.z, gv = db.actor:game_vertex_id() }
+end
+
+-- what changes the group's set goes to the host; the display flags of a pin, the provider's own clean-up and a pin only this player has stay here
+local function do_paw_action(act, se, acode, args)
+    local id = se and se.id or args and args.id
+    local own = id and tasks_placeable_waypoints.pins[id] and not shared[id]
+    if not HANDLERS[act] or args and args.syscall or own then
+        return OLD_do_paw_action(act, se, acode, args)
+    end
+    request({ act = act, code = acode, id = id })
+end
+
+local function toggle_waypoint(force)
+    request({ act = "toggle", force = force })
+end
+
+-- the host makes the pin; the sound and the tip of the provider's drop are this player's own
+local function drop_quick_pin(id, _, icon, no_tip, no_fast_travel)
+    local paw = tasks_placeable_waypoints
+    if paw.paw_enabled_check() and time_global() >= next_pin then
+        next_pin = time_global() + 1000 -- the provider's own pin_delay
+        request({ act = "quick", id = id, pos = not id and point(db.actor:position()) or nil, icon = icon, quick = not no_fast_travel })
+        if not no_tip then
+            paw.play_ui_sound("catspaw\\paw_pin")
+            OLD_dotip(game.translate_string("st_paw_pin_dropped"), 10000, "PAW System", nil, "ui_inGame2_Mesta_evakuatsii")
+        end
+    end
+end
+
+local function wp_target_obj()
+    local paw = tasks_placeable_waypoints
+    local object = level.get_target_obj()
+    if object then
+        if paw.placed_waypoint and paw.placed_waypoint.id == object:id() then
+            return toggle_waypoint()
+        end
+        return request({ act = "wp_set", id = object:id() })
+    end
+    if paw.raytrace_wp_targets then
+        local ray = demonized_geometry_ray.geometry_ray({ ray_range = 100, flags = 3 })
+        local result = ray:get(device().cam_pos, device().cam_dir)
+        if result and result.position then
+            request({ act = "wp_set", pos = point(result.position) })
+        end
+    end
+end
+
+local function clear_nearby_pins()
+    request({ act = "pn_nearby" })
+end
+
+-- A click on bare ground makes its zone when the choice is made, not at the click (the provider makes one at every click): the host makes it
+-- itself and a peer asks the host. A click on an object spot is the provider's own menu.
+
+local function on_ground(act, code)
+    local pos = ground
+    ground = nil
+    if not IIsHost() then
+        return request({ act = act, code = code, pos = pos })
+    end
+    if act == "wp_del" or act == "pn_clr" then
+        return tasks_placeable_waypoints.do_paw_action(act)
+    end
+    tasks_placeable_waypoints.do_paw_action(act, target({ pos = pos }), code)
+end
+
+local function on_map_right_click(ui, map)
+    local paw = tasks_placeable_waypoints
+    ground, paw.last_clicked_id = nil, nil
+    if not (map and map.object_id == 65535 and map.pos and paw.paw_enabled and paw.valid_pda("show_w")) then
+        return
+    end
+    ground = { x = map.pos.x, y = map.pos.y, z = map.pos.z, gv = map.gvid }
+    if ui_mcm.get_mod_key(2) then
+        on_ground(paw.waypoint_active and "wp_mov" or "wp_set")
+    elseif ui_mcm.get_mod_key(3) then
+        on_ground("pn_add")
+    else
+        paw.add_context_option(ui, paw.waypoint_active and "wp_mov" or "wp_set", map)
+        paw.add_context_option(ui, "pn_add", map)
+        if paw.waypoint_active then
+            paw.add_context_option(ui, "wp_del", map)
+        end
+        paw.add_context_option(ui, "pn_clr", map)
+    end
+end
+
+local function execute_context_menu_option(ui, id, level_name, prop)
+    local paw = tasks_placeable_waypoints
+    -- the host's click on an object spot is the provider's as it is
+    if IIsHost() and not ground then
+        return OLD_execute_context_menu_option(ui, id, level_name, prop)
+    end
+    local code = paw.action[prop]
+    local last = paw.last_clicked_id
+    paw.last_clicked_id = nil
+    if not (paw.paw_enabled and code and paw.valid_pda("show_w")) then
+        return
+    end
+    local action = paw.action_codes[code]
+    if last then
+        local se = alife_object(last)
+        if se then
+            paw.do_paw_action(action.act, se, code)
+        end
+        ground = nil
+    elseif ground then
+        on_ground(action.act, code)
+    end
+end
+
+-- the edit is made here at once, and the host keeps it if the pin is this player's
+local function pin_accept(self)
+    local id = self.pin_id
+    if not tasks_placeable_waypoints.pins[id] then return self:Close() end -- removed by another player meanwhile
+    OLD_pin_accept(self)
+    local pin = tasks_placeable_waypoints.pins[id]
+    if shared[id] then
+        request({ act = "pin_set", id = id, text = pin.text, icon = pin.icon, colors = pin.colors, custom = pin.custom_colors,
+            locked = pin.locked, permanent = pin.cleanup == nil })
+    end
+end
+
+local function delete_pin(self)
+    do_paw_action("pn_del", nil, nil, { id = self.pin_id })
+    self:Close()
+end
+
+local function waypoint_accept(self)
+    local paw = tasks_placeable_waypoints
+    local name, description = self.wpname:GetText(), self.wpdesc:GetText()
+    request({ act = "wp_settings", name = name ~= self.def_wpname and name, description = description ~= self.def_wpdesc and description,
+        active = self.check_wpactive:GetCheck() })
+    paw.wp_hud_icon_enabled = self.check_wphud:GetCheck()
+    if paw.wp_hud_icon_enabled then
+        paw.show_hud_waypoint()
+    else
+        paw.hide_hud_waypoint()
+    end
+    self:Close()
+end
+
+local function ask()
+    OnICustomScriptAction("at_waypoints_patch", "RequestPins", "", true, 0)
+end
+
+-- BOTH
+-- The menu of a pin on the map offers its removal to every player, also when the pin is locked and the provider's own menu has none.
+-- The host takes the pin off after the menu's click is over, as a peer does when its request comes back.
+local removable -- the pin the open menu was built for
+
+local function pin_menu(ui, id)
+    local paw = tasks_placeable_waypoints
+    removable = nil
+    if not paw.pins[tonumber(id)] then return end
+    -- the provider's menu (built just before this one) already offers the removal: one entry is enough
+    for text in pairs(paw.curr_menu_options) do
+        if paw.action[text] == "pn_del" then return end
+    end
+    removable = tonumber(id)
+    ui:AddItem(game.translate_string("st_at_paw_remove_pin"))
+end
+
+local function pin_menu_clicked(_, _, _, prop)
+    local id = removable
+    removable = nil
+    if not id or prop ~= game.translate_string("st_at_paw_remove_pin") then return end
+    if not IIsHost() then return request({ act = "pn_del", id = id }) end
+    CreateTimeEvent("at_waypoints_patch", "remove" .. id, 0, function()
+        OLD_do_paw_action("pn_del", nil, nil, { id = id, syscall = true })
+        return true
+    end)
+end
+
+function Patch()
+    if not tasks_placeable_waypoints or not utils_catspaw_common then return end
+    local paw = tasks_placeable_waypoints
+    -- the provider takes every spot off an object, the spots of other mods too; a pin takes off its own
+    paw.remove_all_mapspots = nil
+    RegisterScriptCallback("map_spot_menu_add_property", pin_menu)
+    RegisterScriptCallback("map_spot_menu_property_clicked", pin_menu_clicked)
+    paw.execute_context_menu_option = execute_context_menu_option
+    UnregisterScriptCallback("on_map_right_click", paw.on_map_right_click)
+    RegisterScriptCallback("on_map_right_click", on_map_right_click)
+    if IIsHost() then
+        utils_catspaw_common.dotip = dotip
+        paw.open_pin_settings = function(id)
+            if IsActorLocal(db.actor) then return OLD_open_pin_settings(id) end
+        end
+        paw.ping_area_around = ping_area_around
+        paw.add_mapspot, paw.remove_mapspot = add_mapspot, remove_mapspot
+        paw.set_pin_persistence, paw.func_lock_pin, paw.func_unlock_pin = set_pin_persistence, func_lock_pin, func_unlock_pin
+        paw.func_pn_clr, paw.set_current_waypoint, paw.cancel_task = func_pn_clr, set_current_waypoint, cancel_task
+        paw.check_waypoint_proximity = check_waypoint_proximity
+        paw.UIPinSettingsWnd.OnAccept, paw.UIWPSettings.OnAccept = pin_accepted, waypoint_accepted
+        return
+    end
+    -- zones and the waypoint task are the host's
+    paw.register_script_zone, paw.deregister_script_zone, paw.set_pingspot_persistence = NOP, NOP, NOP
+    paw.cancel_task, paw.check_waypoint_proximity, paw.script_zone_cleanup, paw.temp_pin_cleanup = NOP, NOP, NOP, NOP
+    paw.do_paw_action, paw.toggle_waypoint, paw.drop_quick_pin = do_paw_action, toggle_waypoint, drop_quick_pin
+    paw.wp_target_obj, paw.clear_nearby_pins = wp_target_obj, clear_nearby_pins
+    paw.UIPinSettingsWnd.OnAccept, paw.UIPinSettingsWnd.DeletePin = pin_accept, delete_pin
+    paw.UIWPSettings.OnAccept = waypoint_accept
+    RegisterScriptCallback("coop_alife_ready", ask)
+    RegisterScriptCallback("actor_on_net_destroy", function() waiting = {} end)
+end

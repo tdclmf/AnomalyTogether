@@ -1,0 +1,134 @@
+; как устроен этот файл и как добавить своё: _readme.ltx в этой папке
+; Functions of stock scripts and mods that mean the one actor where co-op has several players. The engine rewrites them when the script loads.
+; A section is the script. A line is the function as it is written in the file: after "function", or the name it is assigned to.
+;
+;   function
+;       X == 0, X == AC_ID, X == db.actor:id(), X == actor:id() become a test for any player, ~= its opposite. A 0 counts only when X is an id.
+;   function = position
+;       The same, and "the actor" there (db.actor, alife():actor(), sim:actor(), get_story_object("actor"), a 0 passed to dist*(), *_sqr(), object())
+;       becomes the player nearest that position (CoopManager:nearest_player_obj): the host when nobody lives, the own actor on a client.
+;       Also inside IRunAs, so a function already run as the right player stays off the list.
+;       That starts at the first line naming the position's variable: lines above it keep the stock actor. No spaces in a position.
+;
+; The log says "[playerizer] script: N rewritten" and starts with "!" when nothing matched, as after a mod's update.
+
+; WHO DID IT: any player
+
+[_g]
+CActor__BeforeHitCallback
+CBolt__State
+
+[xr_conditions]
+is_enemy_actor
+is_enemy_actor_or_companion
+has_actor_enemy
+fighting_actor
+killed_by_actor
+npc_surrendered
+
+[xrs_facer]
+check_enemy
+
+[xr_combat_ignore]
+npc_on_hit_callback
+action_process_enemy:enemy_callback
+action_process_enemy:hit_callback
+
+[ph_minigun]
+action_mgun:fast_update
+
+[axr_radio_in_heli]
+action_radio_in_heli:execute
+
+[gameplay_silent_kills]
+npc_on_before_hit
+npc_on_update = npc:position()
+
+[xr_danger]
+script_action_danger_corpse
+npc_on_hear_callback
+danger_in_radius
+is_danger
+eval_danger
+npc_on_update = npc:position()
+
+[tasks_recover_item_on_corpse]
+cleanup_recover_item_on_corpse
+
+[tasks_recover_mutant_data]
+stage_f[1]
+stage_f[2]
+
+[tasks_chimera_scan]
+has_id
+
+[tasks_pump_station_defense]
+aggro
+
+[dynamic_news_helper]
+GetCommunityDescription
+
+[dynamic_news_manager]
+DynamicNewsManager:IsCommunitySame
+DynamicNewsManager:IsMonoCommunity
+DynamicNewsManager:IsUnknownCommunity
+
+; WHO IS NEAR: the player nearest the npc or the place
+
+[xrs_kill_wounded]
+is_wounded
+
+[xr_corpse_detection]
+near_actor = obj:position()
+
+[xr_gather_items]
+near_actor = obj:position()
+
+[xr_patch]
+is_far = squad.position
+
+[xr_wounded]
+action_wounded:execute = npc:position()
+Cwound_manager:process_fight = self.npc:position()
+Cwound_manager:process_victim = self.npc:position()
+Cwound_manager:process_hp_wound = self.npc:position()
+Cwound_manager:process_psy_wound = self.npc:position()
+
+[item_mine]
+npc_on_update = npc:position()
+
+[aaaa_script_fixes_mp]
+npc_on_update_force_trader_update = npc:position()
+
+[sr_crow_spawner]
+crowkiller:check_for_spawn_new_crow = ptr:point(0)
+
+[sim_squad_bounty]
+try_spawn = smart.position
+
+[sim_squad_scripted]
+sim_squad_scripted:check_online_status = self.position
+sim_squad_scripted:update = self.position
+
+[smart_terrain]
+se_smart_terrain:update = self.position
+
+[se_artefact]
+se_artefact:can_switch_offline = self.position
+
+[tasks_defense]
+get_closest_freedom = alife_object(v).position
+task_functor.barrier_defense_target_functor = alife_object(k).position
+xr_conditions.distance_to_barrier = sm.position
+
+; the stock reads an empty equipment slot (id 0) as the actor's own id
+[gameplay_disguise]
+actor_on_update
+
+; IsStalker matches the actor class and the stock skip spares id 0 alone, so the arena zone would purge a peer's items
+[xr_zones]
+arena_zone_binder:on_enter
+
+; the stock speaker lookup spares the one actor: here it spares every player
+[dialogs]
+who_is_npc

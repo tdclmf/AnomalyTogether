@@ -1,0 +1,1060 @@
+-- Base Anomaly OMF durations: frames / 30. Modded motions may differ.
+function get()
+return {
+["text_language_default"] = 0,
+["actions"] = {{
+["id"] = "guitar",
+["music"] = true,
+["enter"] = {"idle_0_to_sit_1", "sit_1_guitar_0_0", {
+["attach"] = "guitar_a"
+}, "sit_1_guitar_0_1"},
+["idle"] = "guitar_0",
+["exit"] = {"guitar_0_sit_1_0", {
+["detach"] = true
+}, "guitar_0_sit_1_1", "sit_1_to_idle_0"},
+["first_person"] = true,
+["group"] = "rest",
+["icon"] = 18
+}, {
+["id"] = "harmonica",
+["music"] = true,
+["enter"] = {"idle_0_to_sit_2", "sit_2_harmonica_1_0", {
+["attach"] = "harmonica_a"
+}, "sit_2_harmonica_1_1"},
+["idle"] = "harmonica_0",
+["variants"] = {"harmonica_1", "harmonica_2", "harmonica_3"},
+["exit"] = {"harmonica_1_sit_2_0", {
+["detach"] = true
+}, "harmonica_1_sit_2_1", "sit_2_to_idle_0"},
+["first_person"] = false,
+["group"] = "rest",
+["icon"] = 18
+}, {
+["id"] = "smoke_sit",
+["enter"] = {"idle_0_to_sit_0", "item_3_draw_0", {
+["attach"] = "sigaret_for_nps"
+}, "item_3_draw_1"},
+["idle"] = "item_3_aim_0",
+["variants"] = {"item_3_attack_0"},
+["exit"] = {"item_3_drop_0", {
+["detach"] = true
+}, "item_3_drop_1", "sit_0_to_idle_0"},
+["first_person"] = false,
+["group"] = "rest",
+["icon"] = 19
+}, {
+["id"] = "sit",
+["enter"] = {"idle_0_to_sit_0"},
+["idle"] = "sit_0_idle_0",
+["exit"] = {"sit_0_to_idle_0"},
+["first_person"] = true,
+["group"] = "rest",
+["icon"] = 20
+}, {
+["id"] = "wave",
+["enter"] = {},
+["idle"] = "hello_0_idle_0",
+["exit"] = {},
+["once"] = true,
+["first_person"] = false,
+["group"] = "gestures",
+["icon"] = 30
+}, {
+["id"] = "bread",
+["enter"] = {"idle_0_to_sit_0", "item_2_draw_0", {
+["attach"] = "bread"
+}, "item_2_draw_1"},
+["idle"] = "item_2_attack_0",
+["rest"] = "item_2_aim_0",
+["repeat_pause"] = {5000, 8000},
+["exit"] = {"item_2_holster_0", {
+["detach"] = true
+}, "item_2_holster_1", "sit_0_to_idle_0"},
+["first_person"] = false,
+["group"] = "food",
+["icon"] = 24
+}, {
+["id"] = "sausage",
+["enter"] = {"idle_0_to_sit_0", "item_1_draw_0", {
+["attach"] = "kolbasa"
+}, "item_1_draw_1"},
+["idle"] = "item_1_attack_0",
+["rest"] = "item_1_idle_1",
+["repeat_pause"] = {5000, 8000},
+["exit"] = {"item_1_holster_0", {
+["detach"] = true
+}, "item_1_holster_1", "sit_0_to_idle_0"},
+["first_person"] = false,
+["group"] = "food",
+["icon"] = 25
+}, {
+["id"] = "vodka",
+["enter"] = {"idle_0_to_sit_0", "item_4_draw_0", {
+["attach"] = "vodka"
+}, "item_4_draw_1"},
+["idle"] = "item_4_attack_0",
+["rest"] = "item_4_aim_0",
+["repeat_pause"] = {8000, 12000},
+["exit"] = {"item_4_holster_0", {
+["detach"] = true
+}, "item_4_holster_1", "sit_0_to_idle_0"},
+["first_person"] = false,
+["group"] = "food",
+["icon"] = 26
+}, {
+["id"] = "energy",
+["enter"] = {"idle_0_to_sit_0", "item_5_draw_0", {
+["attach"] = "energy_drink"
+}, "item_5_draw_1"},
+["idle"] = "item_5_attack_0",
+["rest"] = "item_5_aim_0",
+["repeat_pause"] = {5000, 8000},
+["exit"] = {"item_5_holster_0", {
+["detach"] = true
+}, "item_5_holster_1", "sit_0_to_idle_0"},
+["first_person"] = false,
+["group"] = "food",
+["icon"] = 27
+}, {
+["id"] = "sleep",
+["enter"] = {"idle_0_to_sit_0", "sit_to_sleep_0"},
+["idle"] = "sleep_idle_0",
+["exit"] = {"sleep_to_sit_0", "sit_0_to_idle_0"},
+["first_person"] = false,
+["group"] = "rest",
+["icon"] = 21
+}, {
+["id"] = "binocular",
+["enter"] = {"binoculars_draw_0", {
+["attach"] = "anim_binoc"
+}, "binoculars_draw_1", "binoculars_zoom_in_0"},
+["idle"] = "binoculars_zoom_idle_0",
+["exit"] = {"binoculars_zoom_out_0", "binoculars_hide_0", {
+["detach"] = true
+}, "binoculars_hide_1"},
+["first_person"] = false,
+["group"] = "watch",
+["icon"] = 28
+}, {
+["id"] = "refuse",
+["enter"] = {},
+["idle"] = "net_0_0",
+["exit"] = {},
+["once"] = true,
+["first_person"] = false,
+["group"] = "gestures",
+["icon"] = 31
+}, {
+["id"] = "radio",
+["enter"] = {"raciya_0_draw_0", {
+["attach"] = "hand_radio"
+}, "raciya_0_draw_1"},
+["idle"] = "raciya_0_idle_0",
+["variants"] = {"raciya_0_talk_0"},
+["exit"] = {"raciya_0_hide_0", {
+["detach"] = true
+}, "raciya_0_hide_1"},
+["first_person"] = false,
+["group"] = "gestures",
+["icon"] = 32
+}, {
+["id"] = "scanner",
+["enter"] = {"metering_anomalys_1_draw_0", {
+["attach"] = "anomaly_scaner"
+}, "metering_anomalys_1_draw_1"},
+["idle"] = "metering_anomalys_1_idle_0",
+["exit"] = {"metering_anomalys_1_hide_0", {
+["detach"] = true
+}, "metering_anomalys_1_hide_1"},
+["first_person"] = false,
+["group"] = "gestures",
+["icon"] = 33
+}, {
+["id"] = "fold_arms",
+["enter"] = {},
+["idle"] = "cut_scene_idle_0",
+["exit"] = {},
+["first_person"] = false,
+["group"] = "rest",
+["icon"] = 22
+}, {
+["id"] = "guard_short",
+["enter"] = {"ohrana_0"},
+["idle"] = "ohrana_1_short",
+["exit"] = {"ohrana_2"},
+["first_person"] = false,
+["group"] = "watch",
+["icon"] = 29
+}, {
+["id"] = "sit_relax",
+["enter"] = {"idle_0_to_sit_2"},
+["idle"] = "sit_2_idle_0",
+["variants"] = {"sit_2_idle_1", "sit_2_idle_2", "sit_2_idle_3"},
+["exit"] = {"sit_2_to_idle_0"},
+["first_person"] = false,
+["group"] = "rest",
+["icon"] = 23
+}},
+["groups"] = {{
+["id"] = "rest",
+["icon"] = 37
+}, {
+["id"] = "food",
+["icon"] = 38
+}, {
+["id"] = "watch",
+["icon"] = 39
+}, {
+["id"] = "gestures",
+["icon"] = 40
+}, {
+["id"] = "phrases",
+["icon"] = 41
+}},
+["durations"] = {
+["binoculars_draw_0"] = 0.633333,
+["binoculars_draw_1"] = 1.1,
+["binoculars_hide_0"] = 1.2,
+["binoculars_hide_1"] = 0.533333,
+["binoculars_zoom_idle_0"] = 1.7,
+["binoculars_zoom_in_0"] = 0.7,
+["binoculars_zoom_out_0"] = 1.366667,
+["cut_scene_idle_0"] = 6.7,
+["guitar_0"] = 5.366667,
+["guitar_0_sit_1_0"] = 2.033333,
+["guitar_0_sit_1_1"] = 1.033333,
+["hello_0_idle_0"] = 3.366667,
+["idle_0_to_sit_0"] = 1.7,
+["idle_0_to_sit_1"] = 2.533333,
+["idle_0_to_sit_2"] = 2.366667,
+["item_1_attack_0"] = 3.366667,
+["item_1_draw_0"] = 0.866667,
+["item_1_draw_1"] = 0.866667,
+["item_1_holster_0"] = 0.866667,
+["item_1_holster_1"] = 1.2,
+["item_1_idle_1"] = 2.033333,
+["item_2_aim_0"] = 3.366667,
+["item_2_attack_0"] = 3.366667,
+["item_2_draw_0"] = 1.366667,
+["item_2_draw_1"] = 2.033333,
+["item_2_holster_0"] = 1.366667,
+["item_2_holster_1"] = 1.366667,
+["item_3_aim_0"] = 3.366667,
+["item_3_attack_0"] = 19.1,
+["item_3_draw_0"] = 1.366667,
+["item_3_draw_1"] = 4.366667,
+["item_3_drop_0"] = 3.366667,
+["item_3_drop_1"] = 1.033333,
+["item_4_aim_0"] = 3.366667,
+["item_4_attack_0"] = 3.366667,
+["item_4_draw_0"] = 1.2,
+["item_4_draw_1"] = 2.2,
+["item_4_holster_0"] = 1.366667,
+["item_4_holster_1"] = 2.033333,
+["item_5_aim_0"] = 3.366667,
+["item_5_attack_0"] = 3.366667,
+["item_5_draw_0"] = 1.2,
+["item_5_draw_1"] = 2.2,
+["item_5_holster_0"] = 1.366667,
+["item_5_holster_1"] = 2.033333,
+["metering_anomalys_1_draw_0"] = 0.7,
+["metering_anomalys_1_draw_1"] = 2.033333,
+["metering_anomalys_1_hide_0"] = 0.866667,
+["metering_anomalys_1_hide_1"] = 0.533333,
+["metering_anomalys_1_idle_0"] = 6.7,
+["net_0_0"] = 2.033333,
+["ohrana_0"] = 1.366667,
+["ohrana_1_short"] = 2.033333,
+["ohrana_2"] = 0.7,
+["raciya_0_draw_0"] = 1.033333,
+["raciya_0_draw_1"] = 1.7,
+["raciya_0_hide_0"] = 1.7,
+["raciya_0_hide_1"] = 1.033333,
+["raciya_0_idle_0"] = 1.7,
+["raciya_0_talk_0"] = 1.7,
+["sit_0_idle_0"] = 3.366667,
+["sit_0_to_idle_0"] = 0.7,
+["sit_1_guitar_0_0"] = 1.033333,
+["sit_1_guitar_0_1"] = 2.366667,
+["sit_1_to_idle_0"] = 0.7,
+["sit_2_idle_0"] = 10.033333,
+["sit_2_idle_1"] = 10.033333,
+["sit_2_idle_2"] = 10.033333,
+["sit_2_idle_3"] = 10.033333,
+["sit_2_to_idle_0"] = 0.733333,
+["sit_to_sleep_0"] = 3.7,
+["sleep_idle_0"] = 2.0,
+["sleep_to_sit_0"] = 4.033333
+},
+["voice_pools"] = {
+["everyday"] = {"characters_voice\\human\\stalker_1\\states\\idle\\idle_1", "characters_voice\\human\\stalker_1\\states\\idle\\idle_10", "characters_voice\\human\\stalker_1\\states\\idle\\idle_11", "characters_voice\\human\\stalker_1\\states\\idle\\idle_12", "characters_voice\\human\\stalker_1\\states\\idle\\idle_13", "characters_voice\\human\\stalker_1\\states\\idle\\idle_14", "characters_voice\\human\\stalker_1\\states\\idle\\idle_15", "characters_voice\\human\\stalker_1\\states\\idle\\idle_16", "characters_voice\\human\\stalker_1\\states\\idle\\idle_17", "characters_voice\\human\\stalker_1\\states\\idle\\idle_18", "characters_voice\\human\\stalker_1\\states\\idle\\idle_19", "characters_voice\\human\\stalker_1\\states\\idle\\idle_2", "characters_voice\\human\\stalker_1\\states\\idle\\idle_20", "characters_voice\\human\\stalker_1\\states\\idle\\idle_21", "characters_voice\\human\\stalker_1\\states\\idle\\idle_22", "characters_voice\\human\\stalker_1\\states\\idle\\idle_23", "characters_voice\\human\\stalker_1\\states\\idle\\idle_24", "characters_voice\\human\\stalker_1\\states\\idle\\idle_25", "characters_voice\\human\\stalker_1\\states\\idle\\idle_26", "characters_voice\\human\\stalker_1\\states\\idle\\idle_27", "characters_voice\\human\\stalker_1\\states\\idle\\idle_3", "characters_voice\\human\\stalker_1\\states\\idle\\idle_4", "characters_voice\\human\\stalker_1\\states\\idle\\idle_5", "characters_voice\\human\\stalker_1\\states\\idle\\idle_6", "characters_voice\\human\\stalker_1\\states\\idle\\idle_7", "characters_voice\\human\\stalker_1\\states\\idle\\idle_8", "characters_voice\\human\\stalker_1\\states\\idle\\idle_9", "characters_voice\\zone_actions_olr\\everyday_1", "characters_voice\\zone_actions_olr\\everyday_2", "characters_voice\\zone_actions_olr\\everyday_3", "characters_voice\\zone_actions_olr\\everyday_4", "characters_voice\\zone_actions_olr\\everyday_5", "characters_voice\\zone_actions_olr\\everyday_6", "characters_voice\\zone_actions_olr\\everyday_7", "characters_voice\\zone_actions_olr\\everyday_8", "characters_voice\\zone_actions_olr\\everyday_9"},
+["jokes"] = {"characters_voice\\human\\stalker_1\\talk\\jokes\\joke_1", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_10", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_11", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_12", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_13", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_2", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_3", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_4", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_5", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_6", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_7", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_8", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_9"},
+["combat"] = {"characters_voice\\human\\stalker_1\\fight\\attack\\attack_1", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_2", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_3", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_4", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_5", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_6", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_many_1", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_many_2", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_many_3", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_many_4", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_many_5", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_one_1", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_one_2", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_one_3", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_one_4", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_one_5", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_1", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_10", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_11", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_12", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_13", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_14", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_15", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_16", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_17", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_18", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_19", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_2", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_3", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_4", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_5", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_6", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_7", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_8", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_9", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_1", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_2", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_3", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_4", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_5", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_6", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_7", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_close_1", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_close_2", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_close_3", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_close_4", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_close_5", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_distant_1", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_distant_2", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_distant_3", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_distant_4", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_distant_5", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_distant_6"},
+["panic"] = {"characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_1", "characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_2", "characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_3", "characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_4", "characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_5", "characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_6", "characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_7"},
+["hit"] = {"characters_voice\\human\\stalker_1\\fight\\hit\\hit_1", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_2", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_3", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_4", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_5", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_6", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_7", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_8", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_9"},
+["psy"] = {"characters_voice\\zone_actions_olr\\psy_1", "characters_voice\\zone_actions_olr\\psy_2", "characters_voice\\zone_actions_olr\\psy_3", "characters_voice\\zone_actions_olr\\psy_4", "characters_voice\\zone_actions_olr\\psy_5"},
+["folklore"] = {"characters_voice\\human\\story\\story1_part_0", "characters_voice\\human\\story\\story1_part_1", "characters_voice\\human\\story\\story1_part_2", "characters_voice\\human\\story\\story1_part_3", "characters_voice\\human\\story\\story2_part_0", "characters_voice\\human\\story\\story2_part_1", "characters_voice\\human\\story\\story2_part_2", "characters_voice\\human\\story\\story2_part_3", "characters_voice\\human\\story\\story2_part_4", "characters_voice\\human\\story\\story3_part_0", "characters_voice\\human\\story\\story3_part_1", "characters_voice\\human\\story\\story4_part_0", "characters_voice\\human\\story\\story4_part_1", "characters_voice\\human\\story\\story5_part_0", "characters_voice\\human\\story\\story5_part_1", "characters_voice\\human\\story\\story5_part_2", "characters_voice\\human\\story\\story6_part_0", "characters_voice\\human\\story\\story6_part_1", "characters_voice\\human\\story\\story6_part_2", "characters_voice\\human\\story\\story6_part_3", "characters_voice\\human\\story\\story6_part_4", "characters_voice\\human\\story\\story6_part_5", "characters_voice\\human\\story\\story7_part_0", "characters_voice\\human\\story\\story7_part_1", "characters_voice\\human\\story\\story7_part_2", "characters_voice\\human\\story\\story7_part_3", "characters_voice\\human\\story\\story7_part_4", "characters_voice\\human\\story\\story7_part_5", "characters_voice\\human\\story\\story7_part_6", "characters_voice\\human\\story\\story8_part_0", "characters_voice\\human\\story\\story8_part_1", "characters_voice\\human\\story\\story8_part_2", "characters_voice\\human\\story\\story9_part_0", "characters_voice\\human\\story\\story9_part_1", "characters_voice\\human\\story\\story9_part_2", "characters_voice\\human\\story\\story10_part_0", "characters_voice\\human\\story\\story11_part_0", "characters_voice\\human\\story\\story11_part_1", "characters_voice\\human\\story\\story11_part_2", "characters_voice\\human\\story\\story11_part_3", "characters_voice\\human\\story\\story11_part_4", "characters_voice\\human\\story\\story11_part_5", "characters_voice\\human\\story\\story11_part_6", "characters_voice\\human\\story\\story11_part_7", "characters_voice\\human\\story\\story11_part_8"}
+},
+["voice_profiles"] = {
+["stalker"] = {
+["everyday"] = {"characters_voice\\human\\stalker_1\\states\\idle\\idle_1", "characters_voice\\human\\stalker_1\\states\\idle\\idle_10", "characters_voice\\human\\stalker_1\\states\\idle\\idle_11", "characters_voice\\human\\stalker_1\\states\\idle\\idle_12", "characters_voice\\human\\stalker_1\\states\\idle\\idle_13", "characters_voice\\human\\stalker_1\\states\\idle\\idle_14", "characters_voice\\human\\stalker_1\\states\\idle\\idle_15", "characters_voice\\human\\stalker_1\\states\\idle\\idle_16", "characters_voice\\human\\stalker_1\\states\\idle\\idle_17", "characters_voice\\human\\stalker_1\\states\\idle\\idle_18", "characters_voice\\human\\stalker_1\\states\\idle\\idle_19", "characters_voice\\human\\stalker_1\\states\\idle\\idle_2", "characters_voice\\human\\stalker_1\\states\\idle\\idle_20", "characters_voice\\human\\stalker_1\\states\\idle\\idle_21", "characters_voice\\human\\stalker_1\\states\\idle\\idle_22", "characters_voice\\human\\stalker_1\\states\\idle\\idle_23", "characters_voice\\human\\stalker_1\\states\\idle\\idle_24", "characters_voice\\human\\stalker_1\\states\\idle\\idle_25", "characters_voice\\human\\stalker_1\\states\\idle\\idle_26", "characters_voice\\human\\stalker_1\\states\\idle\\idle_27", "characters_voice\\human\\stalker_1\\states\\idle\\idle_3", "characters_voice\\human\\stalker_1\\states\\idle\\idle_4", "characters_voice\\human\\stalker_1\\states\\idle\\idle_5", "characters_voice\\human\\stalker_1\\states\\idle\\idle_6", "characters_voice\\human\\stalker_1\\states\\idle\\idle_7", "characters_voice\\human\\stalker_1\\states\\idle\\idle_8", "characters_voice\\human\\stalker_1\\states\\idle\\idle_9", "characters_voice\\zone_actions_olr\\everyday_1", "characters_voice\\zone_actions_olr\\everyday_2", "characters_voice\\zone_actions_olr\\everyday_3", "characters_voice\\zone_actions_olr\\everyday_4", "characters_voice\\zone_actions_olr\\everyday_5", "characters_voice\\zone_actions_olr\\everyday_6", "characters_voice\\zone_actions_olr\\everyday_7", "characters_voice\\zone_actions_olr\\everyday_8", "characters_voice\\zone_actions_olr\\everyday_9"},
+["jokes"] = {"characters_voice\\human\\stalker_1\\talk\\jokes\\joke_1", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_10", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_11", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_12", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_13", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_2", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_3", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_4", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_5", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_6", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_7", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_8", "characters_voice\\human\\stalker_1\\talk\\jokes\\joke_9"},
+["combat"] = {"characters_voice\\human\\stalker_1\\fight\\attack\\attack_1", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_2", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_3", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_4", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_5", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_6", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_many_1", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_many_2", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_many_3", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_many_4", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_many_5", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_one_1", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_one_2", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_one_3", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_one_4", "characters_voice\\human\\stalker_1\\fight\\attack\\attack_one_5", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_1", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_10", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_11", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_12", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_13", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_14", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_15", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_16", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_17", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_18", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_19", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_2", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_3", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_4", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_5", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_6", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_7", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_8", "characters_voice\\human\\stalker_1\\fight\\attack\\script_attack_9", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_1", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_2", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_3", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_4", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_5", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_6", "characters_voice\\human\\stalker_1\\fight\\cover_fire\\cover_fire_7", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_close_1", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_close_2", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_close_3", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_close_4", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_close_5", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_distant_1", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_distant_2", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_distant_3", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_distant_4", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_distant_5", "characters_voice\\human\\stalker_1\\fight\\threat\\threat_distant_6"},
+["panic"] = {"characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_1", "characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_2", "characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_3", "characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_4", "characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_5", "characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_6", "characters_voice\\human\\stalker_1\\states\\panic_human\\panic_human_7"},
+["hit"] = {"characters_voice\\human\\stalker_1\\fight\\hit\\hit_1", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_2", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_3", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_4", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_5", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_6", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_7", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_8", "characters_voice\\human\\stalker_1\\fight\\hit\\hit_9"},
+["psy"] = {"characters_voice\\zone_actions_olr\\psy_1", "characters_voice\\zone_actions_olr\\psy_2", "characters_voice\\zone_actions_olr\\psy_3", "characters_voice\\zone_actions_olr\\psy_4", "characters_voice\\zone_actions_olr\\psy_5"},
+["folklore"] = {"characters_voice\\human\\story\\story1_part_0", "characters_voice\\human\\story\\story1_part_1", "characters_voice\\human\\story\\story1_part_2", "characters_voice\\human\\story\\story1_part_3", "characters_voice\\human\\story\\story2_part_0", "characters_voice\\human\\story\\story2_part_1", "characters_voice\\human\\story\\story2_part_2", "characters_voice\\human\\story\\story2_part_3", "characters_voice\\human\\story\\story2_part_4", "characters_voice\\human\\story\\story3_part_0", "characters_voice\\human\\story\\story3_part_1", "characters_voice\\human\\story\\story4_part_0", "characters_voice\\human\\story\\story4_part_1", "characters_voice\\human\\story\\story5_part_0", "characters_voice\\human\\story\\story5_part_1", "characters_voice\\human\\story\\story5_part_2", "characters_voice\\human\\story\\story6_part_0", "characters_voice\\human\\story\\story6_part_1", "characters_voice\\human\\story\\story6_part_2", "characters_voice\\human\\story\\story6_part_3", "characters_voice\\human\\story\\story6_part_4", "characters_voice\\human\\story\\story6_part_5", "characters_voice\\human\\story\\story7_part_0", "characters_voice\\human\\story\\story7_part_1", "characters_voice\\human\\story\\story7_part_2", "characters_voice\\human\\story\\story7_part_3", "characters_voice\\human\\story\\story7_part_4", "characters_voice\\human\\story\\story7_part_5", "characters_voice\\human\\story\\story7_part_6", "characters_voice\\human\\story\\story8_part_0", "characters_voice\\human\\story\\story8_part_1", "characters_voice\\human\\story\\story8_part_2", "characters_voice\\human\\story\\story9_part_0", "characters_voice\\human\\story\\story9_part_1", "characters_voice\\human\\story\\story9_part_2", "characters_voice\\human\\story\\story10_part_0", "characters_voice\\human\\story\\story11_part_0", "characters_voice\\human\\story\\story11_part_1", "characters_voice\\human\\story\\story11_part_2", "characters_voice\\human\\story\\story11_part_3", "characters_voice\\human\\story\\story11_part_4", "characters_voice\\human\\story\\story11_part_5", "characters_voice\\human\\story\\story11_part_6", "characters_voice\\human\\story\\story11_part_7", "characters_voice\\human\\story\\story11_part_8"}
+},
+["bandit"] = {
+["everyday"] = {"characters_voice\\human\\bandit_1\\states\\idle\\idle_1", "characters_voice\\human\\bandit_1\\states\\idle\\idle_10", "characters_voice\\human\\bandit_1\\states\\idle\\idle_11", "characters_voice\\human\\bandit_1\\states\\idle\\idle_12", "characters_voice\\human\\bandit_1\\states\\idle\\idle_13", "characters_voice\\human\\bandit_1\\states\\idle\\idle_14", "characters_voice\\human\\bandit_1\\states\\idle\\idle_15", "characters_voice\\human\\bandit_1\\states\\idle\\idle_16", "characters_voice\\human\\bandit_1\\states\\idle\\idle_17", "characters_voice\\human\\bandit_1\\states\\idle\\idle_18", "characters_voice\\human\\bandit_1\\states\\idle\\idle_19", "characters_voice\\human\\bandit_1\\states\\idle\\idle_2", "characters_voice\\human\\bandit_1\\states\\idle\\idle_20", "characters_voice\\human\\bandit_1\\states\\idle\\idle_21", "characters_voice\\human\\bandit_1\\states\\idle\\idle_22", "characters_voice\\human\\bandit_1\\states\\idle\\idle_23", "characters_voice\\human\\bandit_1\\states\\idle\\idle_24", "characters_voice\\human\\bandit_1\\states\\idle\\idle_25", "characters_voice\\human\\bandit_1\\states\\idle\\idle_26", "characters_voice\\human\\bandit_1\\states\\idle\\idle_27", "characters_voice\\human\\bandit_1\\states\\idle\\idle_28", "characters_voice\\human\\bandit_1\\states\\idle\\idle_29", "characters_voice\\human\\bandit_1\\states\\idle\\idle_3", "characters_voice\\human\\bandit_1\\states\\idle\\idle_4", "characters_voice\\human\\bandit_1\\states\\idle\\idle_5", "characters_voice\\human\\bandit_1\\states\\idle\\idle_6", "characters_voice\\human\\bandit_1\\states\\idle\\idle_7", "characters_voice\\human\\bandit_1\\states\\idle\\idle_8", "characters_voice\\human\\bandit_1\\states\\idle\\idle_9"},
+["jokes"] = {"characters_voice\\human\\bandit_1\\talk\\jokes\\joke_1", "characters_voice\\human\\bandit_1\\talk\\jokes\\joke_10", "characters_voice\\human\\bandit_1\\talk\\jokes\\joke_11", "characters_voice\\human\\bandit_1\\talk\\jokes\\joke_2", "characters_voice\\human\\bandit_1\\talk\\jokes\\joke_3", "characters_voice\\human\\bandit_1\\talk\\jokes\\joke_4", "characters_voice\\human\\bandit_1\\talk\\jokes\\joke_5", "characters_voice\\human\\bandit_1\\talk\\jokes\\joke_6", "characters_voice\\human\\bandit_1\\talk\\jokes\\joke_7", "characters_voice\\human\\bandit_1\\talk\\jokes\\joke_8", "characters_voice\\human\\bandit_1\\talk\\jokes\\joke_9"},
+["combat"] = {"characters_voice\\human\\bandit_1\\fight\\attack\\attack_1", "characters_voice\\human\\bandit_1\\fight\\attack\\attack_10", "characters_voice\\human\\bandit_1\\fight\\attack\\attack_11", "characters_voice\\human\\bandit_1\\fight\\attack\\attack_2", "characters_voice\\human\\bandit_1\\fight\\attack\\attack_3", "characters_voice\\human\\bandit_1\\fight\\attack\\attack_4", "characters_voice\\human\\bandit_1\\fight\\attack\\attack_5", "characters_voice\\human\\bandit_1\\fight\\attack\\attack_6", "characters_voice\\human\\bandit_1\\fight\\attack\\attack_7", "characters_voice\\human\\bandit_1\\fight\\attack\\attack_8", "characters_voice\\human\\bandit_1\\fight\\attack\\attack_9", "characters_voice\\human\\bandit_1\\fight\\attack\\attack_many_1", "characters_voice\\human\\bandit_1\\fight\\attack\\attack_one_1", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_1", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_10", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_11", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_12", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_13", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_14", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_15", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_2", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_3", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_4", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_5", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_6", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_7", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_8", "characters_voice\\human\\bandit_1\\fight\\attack\\script_attack_9", "characters_voice\\human\\bandit_1\\fight\\cover_fire\\cover_fire_1", "characters_voice\\human\\bandit_1\\fight\\cover_fire\\cover_fire_2", "characters_voice\\human\\bandit_1\\fight\\cover_fire\\cover_fire_3", "characters_voice\\human\\bandit_1\\fight\\cover_fire\\cover_fire_4", "characters_voice\\human\\bandit_1\\fight\\cover_fire\\cover_fire_5", "characters_voice\\human\\bandit_1\\fight\\cover_fire\\cover_fire_6", "characters_voice\\human\\bandit_1\\fight\\threat\\threat_close_1", "characters_voice\\human\\bandit_1\\fight\\threat\\threat_distant_1"},
+["panic"] = {"characters_voice\\human\\bandit_1\\states\\panic_human\\panic_human_1", "characters_voice\\human\\bandit_1\\states\\panic_human\\panic_human_2", "characters_voice\\human\\bandit_1\\states\\panic_human\\panic_human_3", "characters_voice\\human\\bandit_1\\states\\panic_human\\panic_human_4", "characters_voice\\human\\bandit_1\\states\\panic_human\\panic_human_5", "characters_voice\\human\\bandit_1\\states\\panic_human\\panic_human_6", "characters_voice\\human\\bandit_1\\states\\panic_human\\panic_human_7", "characters_voice\\human\\bandit_1\\states\\panic_human\\panic_human_8"},
+["hit"] = {"characters_voice\\human\\bandit_1\\fight\\hit\\hit_1", "characters_voice\\human\\bandit_1\\fight\\hit\\hit_2", "characters_voice\\human\\bandit_1\\fight\\hit\\hit_3", "characters_voice\\human\\bandit_1\\fight\\hit\\hit_4", "characters_voice\\human\\bandit_1\\fight\\hit\\hit_5", "characters_voice\\human\\bandit_1\\fight\\hit\\hit_6", "characters_voice\\human\\bandit_1\\fight\\hit\\hit_7"},
+["psy"] = {"characters_voice\\zone_actions_olr\\psy_1", "characters_voice\\zone_actions_olr\\psy_2", "characters_voice\\zone_actions_olr\\psy_3", "characters_voice\\zone_actions_olr\\psy_4", "characters_voice\\zone_actions_olr\\psy_5"}
+},
+["army"] = {
+["everyday"] = {"characters_voice\\human\\military_1\\states\\idle\\idle_1", "characters_voice\\human\\military_1\\states\\idle\\idle_10", "characters_voice\\human\\military_1\\states\\idle\\idle_11", "characters_voice\\human\\military_1\\states\\idle\\idle_12", "characters_voice\\human\\military_1\\states\\idle\\idle_13", "characters_voice\\human\\military_1\\states\\idle\\idle_14", "characters_voice\\human\\military_1\\states\\idle\\idle_15", "characters_voice\\human\\military_1\\states\\idle\\idle_16", "characters_voice\\human\\military_1\\states\\idle\\idle_17", "characters_voice\\human\\military_1\\states\\idle\\idle_18", "characters_voice\\human\\military_1\\states\\idle\\idle_19", "characters_voice\\human\\military_1\\states\\idle\\idle_2", "characters_voice\\human\\military_1\\states\\idle\\idle_20", "characters_voice\\human\\military_1\\states\\idle\\idle_21", "characters_voice\\human\\military_1\\states\\idle\\idle_22", "characters_voice\\human\\military_1\\states\\idle\\idle_23", "characters_voice\\human\\military_1\\states\\idle\\idle_24", "characters_voice\\human\\military_1\\states\\idle\\idle_3", "characters_voice\\human\\military_1\\states\\idle\\idle_4", "characters_voice\\human\\military_1\\states\\idle\\idle_5", "characters_voice\\human\\military_1\\states\\idle\\idle_6", "characters_voice\\human\\military_1\\states\\idle\\idle_7", "characters_voice\\human\\military_1\\states\\idle\\idle_8", "characters_voice\\human\\military_1\\states\\idle\\idle_9"},
+["jokes"] = {"characters_voice\\human\\military_1\\talk\\jokes\\joke_1", "characters_voice\\human\\military_1\\talk\\jokes\\joke_10", "characters_voice\\human\\military_1\\talk\\jokes\\joke_11", "characters_voice\\human\\military_1\\talk\\jokes\\joke_12", "characters_voice\\human\\military_1\\talk\\jokes\\joke_2", "characters_voice\\human\\military_1\\talk\\jokes\\joke_3", "characters_voice\\human\\military_1\\talk\\jokes\\joke_4", "characters_voice\\human\\military_1\\talk\\jokes\\joke_5", "characters_voice\\human\\military_1\\talk\\jokes\\joke_6", "characters_voice\\human\\military_1\\talk\\jokes\\joke_7", "characters_voice\\human\\military_1\\talk\\jokes\\joke_8", "characters_voice\\human\\military_1\\talk\\jokes\\joke_9"},
+["combat"] = {"characters_voice\\human\\military_1\\fight\\attack\\attack_1", "characters_voice\\human\\military_1\\fight\\attack\\attack_2", "characters_voice\\human\\military_1\\fight\\attack\\attack_many_1", "characters_voice\\human\\military_1\\fight\\attack\\attack_many_2", "characters_voice\\human\\military_1\\fight\\attack\\attack_many_3", "characters_voice\\human\\military_1\\fight\\attack\\attack_many_4", "characters_voice\\human\\military_1\\fight\\attack\\attack_many_5", "characters_voice\\human\\military_1\\fight\\attack\\attack_many_6", "characters_voice\\human\\military_1\\fight\\attack\\attack_one_1", "characters_voice\\human\\military_1\\fight\\attack\\attack_one_2", "characters_voice\\human\\military_1\\fight\\attack\\attack_one_3", "characters_voice\\human\\military_1\\fight\\attack\\attack_one_4", "characters_voice\\human\\military_1\\fight\\attack\\attack_one_5", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_1", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_10", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_11", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_12", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_13", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_14", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_15", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_2", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_3", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_4", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_5", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_6", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_7", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_8", "characters_voice\\human\\military_1\\fight\\attack\\script_attack_9", "characters_voice\\human\\military_1\\fight\\cover_fire\\cover_fire_1", "characters_voice\\human\\military_1\\fight\\cover_fire\\cover_fire_2", "characters_voice\\human\\military_1\\fight\\cover_fire\\cover_fire_3", "characters_voice\\human\\military_1\\fight\\cover_fire\\cover_fire_4", "characters_voice\\human\\military_1\\fight\\cover_fire\\cover_fire_5", "characters_voice\\human\\military_1\\fight\\cover_fire\\cover_fire_6", "characters_voice\\human\\military_1\\fight\\cover_fire\\cover_fire_7", "characters_voice\\human\\military_1\\fight\\threat\\threat_close_1", "characters_voice\\human\\military_1\\fight\\threat\\threat_close_2", "characters_voice\\human\\military_1\\fight\\threat\\threat_close_3", "characters_voice\\human\\military_1\\fight\\threat\\threat_close_4", "characters_voice\\human\\military_1\\fight\\threat\\threat_close_5", "characters_voice\\human\\military_1\\fight\\threat\\threat_close_6", "characters_voice\\human\\military_1\\fight\\threat\\threat_distant_1", "characters_voice\\human\\military_1\\fight\\threat\\threat_distant_2", "characters_voice\\human\\military_1\\fight\\threat\\threat_distant_3", "characters_voice\\human\\military_1\\fight\\threat\\threat_distant_4", "characters_voice\\human\\military_1\\fight\\threat\\threat_distant_5", "characters_voice\\human\\military_1\\fight\\threat\\threat_distant_6"},
+["panic"] = {"characters_voice\\human\\military_1\\states\\panic_human\\panic_human_1", "characters_voice\\human\\military_1\\states\\panic_human\\panic_human_2", "characters_voice\\human\\military_1\\states\\panic_human\\panic_human_3", "characters_voice\\human\\military_1\\states\\panic_human\\panic_human_4", "characters_voice\\human\\military_1\\states\\panic_human\\panic_human_5", "characters_voice\\human\\military_1\\states\\panic_human\\panic_human_6"},
+["hit"] = {"characters_voice\\human\\military_1\\fight\\hit\\hit_1", "characters_voice\\human\\military_1\\fight\\hit\\hit_2", "characters_voice\\human\\military_1\\fight\\hit\\hit_3", "characters_voice\\human\\military_1\\fight\\hit\\hit_4", "characters_voice\\human\\military_1\\fight\\hit\\hit_5", "characters_voice\\human\\military_1\\fight\\hit\\hit_6"},
+["psy"] = {"characters_voice\\zone_actions_olr\\psy_1", "characters_voice\\zone_actions_olr\\psy_2", "characters_voice\\zone_actions_olr\\psy_3", "characters_voice\\zone_actions_olr\\psy_4", "characters_voice\\zone_actions_olr\\psy_5"}
+},
+["dolg"] = {
+["everyday"] = {"characters_voice\\human\\dolg_1\\states\\idle\\idle_1", "characters_voice\\human\\dolg_1\\states\\idle\\idle_10", "characters_voice\\human\\dolg_1\\states\\idle\\idle_11", "characters_voice\\human\\dolg_1\\states\\idle\\idle_12", "characters_voice\\human\\dolg_1\\states\\idle\\idle_13", "characters_voice\\human\\dolg_1\\states\\idle\\idle_14", "characters_voice\\human\\dolg_1\\states\\idle\\idle_15", "characters_voice\\human\\dolg_1\\states\\idle\\idle_16", "characters_voice\\human\\dolg_1\\states\\idle\\idle_17", "characters_voice\\human\\dolg_1\\states\\idle\\idle_18", "characters_voice\\human\\dolg_1\\states\\idle\\idle_19", "characters_voice\\human\\dolg_1\\states\\idle\\idle_2", "characters_voice\\human\\dolg_1\\states\\idle\\idle_20", "characters_voice\\human\\dolg_1\\states\\idle\\idle_21", "characters_voice\\human\\dolg_1\\states\\idle\\idle_22", "characters_voice\\human\\dolg_1\\states\\idle\\idle_23", "characters_voice\\human\\dolg_1\\states\\idle\\idle_24", "characters_voice\\human\\dolg_1\\states\\idle\\idle_25", "characters_voice\\human\\dolg_1\\states\\idle\\idle_26", "characters_voice\\human\\dolg_1\\states\\idle\\idle_27", "characters_voice\\human\\dolg_1\\states\\idle\\idle_28", "characters_voice\\human\\dolg_1\\states\\idle\\idle_29", "characters_voice\\human\\dolg_1\\states\\idle\\idle_3", "characters_voice\\human\\dolg_1\\states\\idle\\idle_30", "characters_voice\\human\\dolg_1\\states\\idle\\idle_31", "characters_voice\\human\\dolg_1\\states\\idle\\idle_32", "characters_voice\\human\\dolg_1\\states\\idle\\idle_33", "characters_voice\\human\\dolg_1\\states\\idle\\idle_34", "characters_voice\\human\\dolg_1\\states\\idle\\idle_35", "characters_voice\\human\\dolg_1\\states\\idle\\idle_36", "characters_voice\\human\\dolg_1\\states\\idle\\idle_4", "characters_voice\\human\\dolg_1\\states\\idle\\idle_5", "characters_voice\\human\\dolg_1\\states\\idle\\idle_6", "characters_voice\\human\\dolg_1\\states\\idle\\idle_7", "characters_voice\\human\\dolg_1\\states\\idle\\idle_8", "characters_voice\\human\\dolg_1\\states\\idle\\idle_9", "characters_voice\\zone_actions_olr\\everyday_1", "characters_voice\\zone_actions_olr\\everyday_2", "characters_voice\\zone_actions_olr\\everyday_3", "characters_voice\\zone_actions_olr\\everyday_4", "characters_voice\\zone_actions_olr\\everyday_5", "characters_voice\\zone_actions_olr\\everyday_6", "characters_voice\\zone_actions_olr\\everyday_7", "characters_voice\\zone_actions_olr\\everyday_8", "characters_voice\\zone_actions_olr\\everyday_9"},
+["jokes"] = {"characters_voice\\human\\dolg_1\\talk\\jokes\\joke_1", "characters_voice\\human\\dolg_1\\talk\\jokes\\joke_10", "characters_voice\\human\\dolg_1\\talk\\jokes\\joke_11", "characters_voice\\human\\dolg_1\\talk\\jokes\\joke_12", "characters_voice\\human\\dolg_1\\talk\\jokes\\joke_13", "characters_voice\\human\\dolg_1\\talk\\jokes\\joke_14", "characters_voice\\human\\dolg_1\\talk\\jokes\\joke_2", "characters_voice\\human\\dolg_1\\talk\\jokes\\joke_3", "characters_voice\\human\\dolg_1\\talk\\jokes\\joke_4", "characters_voice\\human\\dolg_1\\talk\\jokes\\joke_5", "characters_voice\\human\\dolg_1\\talk\\jokes\\joke_6", "characters_voice\\human\\dolg_1\\talk\\jokes\\joke_7", "characters_voice\\human\\dolg_1\\talk\\jokes\\joke_8", "characters_voice\\human\\dolg_1\\talk\\jokes\\joke_9"},
+["combat"] = {"characters_voice\\human\\dolg_1\\fight\\attack\\attack_1", "characters_voice\\human\\dolg_1\\fight\\attack\\attack_2", "characters_voice\\human\\dolg_1\\fight\\attack\\attack_3", "characters_voice\\human\\dolg_1\\fight\\attack\\attack_4", "characters_voice\\human\\dolg_1\\fight\\attack\\attack_5", "characters_voice\\human\\dolg_1\\fight\\attack\\attack_6", "characters_voice\\human\\dolg_1\\fight\\attack\\attack_many_1", "characters_voice\\human\\dolg_1\\fight\\attack\\attack_many_2", "characters_voice\\human\\dolg_1\\fight\\attack\\attack_many_3", "characters_voice\\human\\dolg_1\\fight\\attack\\attack_one_1", "characters_voice\\human\\dolg_1\\fight\\attack\\attack_one_2", "characters_voice\\human\\dolg_1\\fight\\attack\\attack_one_3", "characters_voice\\human\\dolg_1\\fight\\attack\\attack_one_4", "characters_voice\\human\\dolg_1\\fight\\attack\\attack_one_5", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_1", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_10", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_11", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_12", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_13", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_14", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_15", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_2", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_3", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_4", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_5", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_6", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_7", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_8", "characters_voice\\human\\dolg_1\\fight\\attack\\script_attack_9", "characters_voice\\human\\dolg_1\\fight\\cover_fire\\cover_fire_1", "characters_voice\\human\\dolg_1\\fight\\cover_fire\\cover_fire_2", "characters_voice\\human\\dolg_1\\fight\\cover_fire\\cover_fire_3", "characters_voice\\human\\dolg_1\\fight\\cover_fire\\cover_fire_4", "characters_voice\\human\\dolg_1\\fight\\cover_fire\\cover_fire_5", "characters_voice\\human\\dolg_1\\fight\\cover_fire\\cover_fire_6", "characters_voice\\human\\dolg_1\\fight\\threat\\threat_close_1", "characters_voice\\human\\dolg_1\\fight\\threat\\threat_close_2", "characters_voice\\human\\dolg_1\\fight\\threat\\threat_close_3", "characters_voice\\human\\dolg_1\\fight\\threat\\threat_close_4", "characters_voice\\human\\dolg_1\\fight\\threat\\threat_distant_1", "characters_voice\\human\\dolg_1\\fight\\threat\\threat_distant_2", "characters_voice\\human\\dolg_1\\fight\\threat\\threat_distant_3", "characters_voice\\human\\dolg_1\\fight\\threat\\threat_distant_4", "characters_voice\\human\\dolg_1\\fight\\threat\\threat_distant_5"},
+["panic"] = {"characters_voice\\human\\dolg_1\\states\\panic_human\\panic_human_1", "characters_voice\\human\\dolg_1\\states\\panic_human\\panic_human_2", "characters_voice\\human\\dolg_1\\states\\panic_human\\panic_human_3", "characters_voice\\human\\dolg_1\\states\\panic_human\\panic_human_4", "characters_voice\\human\\dolg_1\\states\\panic_human\\panic_human_5", "characters_voice\\human\\dolg_1\\states\\panic_human\\panic_human_6", "characters_voice\\human\\dolg_1\\states\\panic_human\\panic_human_7", "characters_voice\\human\\dolg_1\\states\\panic_human\\panic_human_8"},
+["hit"] = {"characters_voice\\human\\dolg_1\\fight\\hit\\hit_1", "characters_voice\\human\\dolg_1\\fight\\hit\\hit_10", "characters_voice\\human\\dolg_1\\fight\\hit\\hit_2", "characters_voice\\human\\dolg_1\\fight\\hit\\hit_3", "characters_voice\\human\\dolg_1\\fight\\hit\\hit_4", "characters_voice\\human\\dolg_1\\fight\\hit\\hit_5", "characters_voice\\human\\dolg_1\\fight\\hit\\hit_6", "characters_voice\\human\\dolg_1\\fight\\hit\\hit_7", "characters_voice\\human\\dolg_1\\fight\\hit\\hit_8", "characters_voice\\human\\dolg_1\\fight\\hit\\hit_9"},
+["psy"] = {"characters_voice\\zone_actions_olr\\psy_1", "characters_voice\\zone_actions_olr\\psy_2", "characters_voice\\zone_actions_olr\\psy_3", "characters_voice\\zone_actions_olr\\psy_4", "characters_voice\\zone_actions_olr\\psy_5"}
+},
+["freedom"] = {
+["everyday"] = {"characters_voice\\human\\freedom_1\\states\\idle\\idle_1", "characters_voice\\human\\freedom_1\\states\\idle\\idle_10", "characters_voice\\human\\freedom_1\\states\\idle\\idle_11", "characters_voice\\human\\freedom_1\\states\\idle\\idle_12", "characters_voice\\human\\freedom_1\\states\\idle\\idle_13", "characters_voice\\human\\freedom_1\\states\\idle\\idle_14", "characters_voice\\human\\freedom_1\\states\\idle\\idle_15", "characters_voice\\human\\freedom_1\\states\\idle\\idle_16", "characters_voice\\human\\freedom_1\\states\\idle\\idle_17", "characters_voice\\human\\freedom_1\\states\\idle\\idle_18", "characters_voice\\human\\freedom_1\\states\\idle\\idle_19", "characters_voice\\human\\freedom_1\\states\\idle\\idle_2", "characters_voice\\human\\freedom_1\\states\\idle\\idle_20", "characters_voice\\human\\freedom_1\\states\\idle\\idle_21", "characters_voice\\human\\freedom_1\\states\\idle\\idle_22", "characters_voice\\human\\freedom_1\\states\\idle\\idle_23", "characters_voice\\human\\freedom_1\\states\\idle\\idle_24", "characters_voice\\human\\freedom_1\\states\\idle\\idle_25", "characters_voice\\human\\freedom_1\\states\\idle\\idle_26", "characters_voice\\human\\freedom_1\\states\\idle\\idle_27", "characters_voice\\human\\freedom_1\\states\\idle\\idle_28", "characters_voice\\human\\freedom_1\\states\\idle\\idle_29", "characters_voice\\human\\freedom_1\\states\\idle\\idle_3", "characters_voice\\human\\freedom_1\\states\\idle\\idle_30", "characters_voice\\human\\freedom_1\\states\\idle\\idle_31", "characters_voice\\human\\freedom_1\\states\\idle\\idle_32", "characters_voice\\human\\freedom_1\\states\\idle\\idle_33", "characters_voice\\human\\freedom_1\\states\\idle\\idle_4", "characters_voice\\human\\freedom_1\\states\\idle\\idle_5", "characters_voice\\human\\freedom_1\\states\\idle\\idle_6", "characters_voice\\human\\freedom_1\\states\\idle\\idle_7", "characters_voice\\human\\freedom_1\\states\\idle\\idle_8", "characters_voice\\human\\freedom_1\\states\\idle\\idle_9"},
+["jokes"] = {"characters_voice\\human\\freedom_1\\talk\\jokes\\joke_1", "characters_voice\\human\\freedom_1\\talk\\jokes\\joke_10", "characters_voice\\human\\freedom_1\\talk\\jokes\\joke_11", "characters_voice\\human\\freedom_1\\talk\\jokes\\joke_12", "characters_voice\\human\\freedom_1\\talk\\jokes\\joke_13", "characters_voice\\human\\freedom_1\\talk\\jokes\\joke_14", "characters_voice\\human\\freedom_1\\talk\\jokes\\joke_2", "characters_voice\\human\\freedom_1\\talk\\jokes\\joke_3", "characters_voice\\human\\freedom_1\\talk\\jokes\\joke_4", "characters_voice\\human\\freedom_1\\talk\\jokes\\joke_5", "characters_voice\\human\\freedom_1\\talk\\jokes\\joke_6", "characters_voice\\human\\freedom_1\\talk\\jokes\\joke_7", "characters_voice\\human\\freedom_1\\talk\\jokes\\joke_8", "characters_voice\\human\\freedom_1\\talk\\jokes\\joke_9"},
+["combat"] = {"characters_voice\\human\\freedom_1\\fight\\attack\\attack_1", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_2", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_3", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_4", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_5", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_6", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_7", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_many_1", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_many_2", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_many_3", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_many_4", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_one_1", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_one_2", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_one_3", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_one_4", "characters_voice\\human\\freedom_1\\fight\\attack\\attack_one_5", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_1", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_10", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_11", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_12", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_13", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_14", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_15", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_2", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_3", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_4", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_5", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_6", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_7", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_8", "characters_voice\\human\\freedom_1\\fight\\attack\\script_attack_9", "characters_voice\\human\\freedom_1\\fight\\cover_fire\\cover_fire_1", "characters_voice\\human\\freedom_1\\fight\\cover_fire\\cover_fire_2", "characters_voice\\human\\freedom_1\\fight\\cover_fire\\cover_fire_3", "characters_voice\\human\\freedom_1\\fight\\cover_fire\\cover_fire_4", "characters_voice\\human\\freedom_1\\fight\\cover_fire\\cover_fire_5", "characters_voice\\human\\freedom_1\\fight\\cover_fire\\cover_fire_6", "characters_voice\\human\\freedom_1\\fight\\cover_fire\\cover_fire_7", "characters_voice\\human\\freedom_1\\fight\\cover_fire\\cover_fire_8", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_close_1", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_close_2", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_close_3", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_close_4", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_close_5", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_close_6", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_close_7", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_close_8", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_distant_1", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_distant_2", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_distant_3", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_distant_4", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_distant_5", "characters_voice\\human\\freedom_1\\fight\\threat\\threat_distant_6"},
+["panic"] = {"characters_voice\\human\\freedom_1\\states\\panic_human\\panic_human_1", "characters_voice\\human\\freedom_1\\states\\panic_human\\panic_human_2", "characters_voice\\human\\freedom_1\\states\\panic_human\\panic_human_3", "characters_voice\\human\\freedom_1\\states\\panic_human\\panic_human_4"},
+["hit"] = {"characters_voice\\human\\freedom_1\\fight\\hit\\hit_1", "characters_voice\\human\\freedom_1\\fight\\hit\\hit_10", "characters_voice\\human\\freedom_1\\fight\\hit\\hit_2", "characters_voice\\human\\freedom_1\\fight\\hit\\hit_3", "characters_voice\\human\\freedom_1\\fight\\hit\\hit_4", "characters_voice\\human\\freedom_1\\fight\\hit\\hit_5", "characters_voice\\human\\freedom_1\\fight\\hit\\hit_6", "characters_voice\\human\\freedom_1\\fight\\hit\\hit_7", "characters_voice\\human\\freedom_1\\fight\\hit\\hit_8", "characters_voice\\human\\freedom_1\\fight\\hit\\hit_9"},
+["psy"] = {"characters_voice\\zone_actions_olr\\psy_1", "characters_voice\\zone_actions_olr\\psy_2", "characters_voice\\zone_actions_olr\\psy_3", "characters_voice\\zone_actions_olr\\psy_4", "characters_voice\\zone_actions_olr\\psy_5"}
+},
+["monolith"] = {
+["everyday"] = {"characters_voice\\human\\monolith_3\\states\\idle\\idle_1", "characters_voice\\human\\monolith_3\\states\\idle\\idle_10", "characters_voice\\human\\monolith_3\\states\\idle\\idle_11", "characters_voice\\human\\monolith_3\\states\\idle\\idle_12", "characters_voice\\human\\monolith_3\\states\\idle\\idle_13", "characters_voice\\human\\monolith_3\\states\\idle\\idle_14", "characters_voice\\human\\monolith_3\\states\\idle\\idle_15", "characters_voice\\human\\monolith_3\\states\\idle\\idle_16", "characters_voice\\human\\monolith_3\\states\\idle\\idle_17", "characters_voice\\human\\monolith_3\\states\\idle\\idle_18", "characters_voice\\human\\monolith_3\\states\\idle\\idle_19", "characters_voice\\human\\monolith_3\\states\\idle\\idle_2", "characters_voice\\human\\monolith_3\\states\\idle\\idle_20", "characters_voice\\human\\monolith_3\\states\\idle\\idle_21", "characters_voice\\human\\monolith_3\\states\\idle\\idle_22", "characters_voice\\human\\monolith_3\\states\\idle\\idle_23", "characters_voice\\human\\monolith_3\\states\\idle\\idle_3", "characters_voice\\human\\monolith_3\\states\\idle\\idle_4", "characters_voice\\human\\monolith_3\\states\\idle\\idle_5", "characters_voice\\human\\monolith_3\\states\\idle\\idle_6", "characters_voice\\human\\monolith_3\\states\\idle\\idle_7", "characters_voice\\human\\monolith_3\\states\\idle\\idle_8", "characters_voice\\human\\monolith_3\\states\\idle\\idle_9"},
+["jokes"] = {},
+["combat"] = {"characters_voice\\human\\monolith_3\\fight\\attack\\attack_1", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_2", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_3", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_4", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_5", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_6", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_7", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_8", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_many_1", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_many_2", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_many_3", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_many_4", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_many_5", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_many_6", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_many_7", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_many_8", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_one_1", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_one_2", "characters_voice\\human\\monolith_3\\fight\\attack\\attack_one_3", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_1", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_10", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_11", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_12", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_13", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_14", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_15", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_16", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_17", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_18", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_19", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_2", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_20", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_21", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_22", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_23", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_24", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_3", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_4", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_5", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_6", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_7", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_8", "characters_voice\\human\\monolith_3\\fight\\attack\\script_attack_9", "characters_voice\\human\\monolith_3\\fight\\cover_fire\\cover_fire_1", "characters_voice\\human\\monolith_3\\fight\\cover_fire\\cover_fire_2", "characters_voice\\human\\monolith_3\\fight\\cover_fire\\cover_fire_3", "characters_voice\\human\\monolith_3\\fight\\cover_fire\\cover_fire_4", "characters_voice\\human\\monolith_3\\fight\\cover_fire\\cover_fire_5", "characters_voice\\human\\monolith_3\\fight\\threat\\threat_close_1", "characters_voice\\human\\monolith_3\\fight\\threat\\threat_close_2", "characters_voice\\human\\monolith_3\\fight\\threat\\threat_close_3", "characters_voice\\human\\monolith_3\\fight\\threat\\threat_close_4", "characters_voice\\human\\monolith_3\\fight\\threat\\threat_distant_1", "characters_voice\\human\\monolith_3\\fight\\threat\\threat_distant_2", "characters_voice\\human\\monolith_3\\fight\\threat\\threat_distant_3", "characters_voice\\human\\monolith_3\\fight\\threat\\threat_distant_4"},
+["panic"] = {"characters_voice\\human\\monolith_3\\help\\wounded_heavy\\help_1", "characters_voice\\human\\monolith_3\\help\\wounded_heavy\\help_10", "characters_voice\\human\\monolith_3\\help\\wounded_heavy\\help_2", "characters_voice\\human\\monolith_3\\help\\wounded_heavy\\help_3", "characters_voice\\human\\monolith_3\\help\\wounded_heavy\\help_4", "characters_voice\\human\\monolith_3\\help\\wounded_heavy\\help_5", "characters_voice\\human\\monolith_3\\help\\wounded_heavy\\help_6", "characters_voice\\human\\monolith_3\\help\\wounded_heavy\\help_7", "characters_voice\\human\\monolith_3\\help\\wounded_heavy\\help_8", "characters_voice\\human\\monolith_3\\help\\wounded_heavy\\help_9"},
+["hit"] = {"characters_voice\\human\\monolith_3\\fight\\hit\\hit_1", "characters_voice\\human\\monolith_3\\fight\\hit\\hit_2", "characters_voice\\human\\monolith_3\\fight\\hit\\hit_3", "characters_voice\\human\\monolith_3\\fight\\hit\\hit_4", "characters_voice\\human\\monolith_3\\fight\\hit\\hit_5", "characters_voice\\human\\monolith_3\\fight\\hit\\hit_6"},
+["psy"] = {"characters_voice\\zone_actions_olr\\psy_1", "characters_voice\\zone_actions_olr\\psy_2", "characters_voice\\zone_actions_olr\\psy_3", "characters_voice\\zone_actions_olr\\psy_4", "characters_voice\\zone_actions_olr\\psy_5"}
+},
+["csky"] = {
+["everyday"] = {"characters_voice\\human\\csky_1\\states\\idle\\idle_1", "characters_voice\\human\\csky_1\\states\\idle\\idle_10", "characters_voice\\human\\csky_1\\states\\idle\\idle_11", "characters_voice\\human\\csky_1\\states\\idle\\idle_12", "characters_voice\\human\\csky_1\\states\\idle\\idle_13", "characters_voice\\human\\csky_1\\states\\idle\\idle_14", "characters_voice\\human\\csky_1\\states\\idle\\idle_15", "characters_voice\\human\\csky_1\\states\\idle\\idle_16", "characters_voice\\human\\csky_1\\states\\idle\\idle_17", "characters_voice\\human\\csky_1\\states\\idle\\idle_18", "characters_voice\\human\\csky_1\\states\\idle\\idle_19", "characters_voice\\human\\csky_1\\states\\idle\\idle_2", "characters_voice\\human\\csky_1\\states\\idle\\idle_20", "characters_voice\\human\\csky_1\\states\\idle\\idle_21", "characters_voice\\human\\csky_1\\states\\idle\\idle_22", "characters_voice\\human\\csky_1\\states\\idle\\idle_23", "characters_voice\\human\\csky_1\\states\\idle\\idle_24", "characters_voice\\human\\csky_1\\states\\idle\\idle_25", "characters_voice\\human\\csky_1\\states\\idle\\idle_26", "characters_voice\\human\\csky_1\\states\\idle\\idle_27", "characters_voice\\human\\csky_1\\states\\idle\\idle_28", "characters_voice\\human\\csky_1\\states\\idle\\idle_29", "characters_voice\\human\\csky_1\\states\\idle\\idle_3", "characters_voice\\human\\csky_1\\states\\idle\\idle_30", "characters_voice\\human\\csky_1\\states\\idle\\idle_4", "characters_voice\\human\\csky_1\\states\\idle\\idle_5", "characters_voice\\human\\csky_1\\states\\idle\\idle_6", "characters_voice\\human\\csky_1\\states\\idle\\idle_7", "characters_voice\\human\\csky_1\\states\\idle\\idle_8", "characters_voice\\human\\csky_1\\states\\idle\\idle_9", "characters_voice\\zone_actions_olr\\everyday_1", "characters_voice\\zone_actions_olr\\everyday_2", "characters_voice\\zone_actions_olr\\everyday_3", "characters_voice\\zone_actions_olr\\everyday_4", "characters_voice\\zone_actions_olr\\everyday_5", "characters_voice\\zone_actions_olr\\everyday_6", "characters_voice\\zone_actions_olr\\everyday_7", "characters_voice\\zone_actions_olr\\everyday_8", "characters_voice\\zone_actions_olr\\everyday_9"},
+["jokes"] = {"characters_voice\\human\\csky_1\\talk\\jokes\\joke_1", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_10", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_11", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_12", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_13", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_14", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_15", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_2", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_3", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_4", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_5", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_6", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_7", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_8", "characters_voice\\human\\csky_1\\talk\\jokes\\joke_9"},
+["combat"] = {"characters_voice\\human\\csky_1\\fight\\attack\\attack_1", "characters_voice\\human\\csky_1\\fight\\attack\\attack_2", "characters_voice\\human\\csky_1\\fight\\attack\\attack_3", "characters_voice\\human\\csky_1\\fight\\attack\\attack_4", "characters_voice\\human\\csky_1\\fight\\attack\\attack_many_1", "characters_voice\\human\\csky_1\\fight\\attack\\attack_many_2", "characters_voice\\human\\csky_1\\fight\\attack\\attack_many_3", "characters_voice\\human\\csky_1\\fight\\attack\\attack_many_4", "characters_voice\\human\\csky_1\\fight\\attack\\attack_many_5", "characters_voice\\human\\csky_1\\fight\\attack\\attack_many_6", "characters_voice\\human\\csky_1\\fight\\attack\\attack_many_7", "characters_voice\\human\\csky_1\\fight\\attack\\attack_one_1", "characters_voice\\human\\csky_1\\fight\\attack\\attack_one_2", "characters_voice\\human\\csky_1\\fight\\attack\\attack_one_3", "characters_voice\\human\\csky_1\\fight\\attack\\attack_one_4", "characters_voice\\human\\csky_1\\fight\\attack\\attack_one_5", "characters_voice\\human\\csky_1\\fight\\attack\\attack_one_6", "characters_voice\\human\\csky_1\\fight\\attack\\attack_one_7", "characters_voice\\human\\csky_1\\fight\\attack\\attack_one_8", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_1", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_10", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_11", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_12", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_13", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_14", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_15", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_16", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_2", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_3", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_4", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_5", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_6", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_7", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_8", "characters_voice\\human\\csky_1\\fight\\attack\\script_attack_9", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_1", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_10", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_11", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_12", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_13", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_14", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_15", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_16", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_17", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_2", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_3", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_4", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_5", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_6", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_7", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_8", "characters_voice\\human\\csky_1\\fight\\cover_fire\\cover_fire_9", "characters_voice\\human\\csky_1\\fight\\threat\\threat_close_1", "characters_voice\\human\\csky_1\\fight\\threat\\threat_close_2", "characters_voice\\human\\csky_1\\fight\\threat\\threat_close_3", "characters_voice\\human\\csky_1\\fight\\threat\\threat_close_4", "characters_voice\\human\\csky_1\\fight\\threat\\threat_close_5", "characters_voice\\human\\csky_1\\fight\\threat\\threat_distant_1", "characters_voice\\human\\csky_1\\fight\\threat\\threat_distant_2", "characters_voice\\human\\csky_1\\fight\\threat\\threat_distant_3", "characters_voice\\human\\csky_1\\fight\\threat\\threat_distant_4", "characters_voice\\human\\csky_1\\fight\\threat\\threat_distant_5"},
+["panic"] = {"characters_voice\\human\\csky_1\\states\\panic_human\\panic_human_1", "characters_voice\\human\\csky_1\\states\\panic_human\\panic_human_2", "characters_voice\\human\\csky_1\\states\\panic_human\\panic_human_3", "characters_voice\\human\\csky_1\\states\\panic_human\\panic_human_4", "characters_voice\\human\\csky_1\\states\\panic_human\\panic_human_5", "characters_voice\\human\\csky_1\\states\\panic_human\\panic_human_6", "characters_voice\\human\\csky_1\\states\\panic_human\\panic_human_7"},
+["hit"] = {"characters_voice\\human\\csky_1\\fight\\hit\\hit_1", "characters_voice\\human\\csky_1\\fight\\hit\\hit_10", "characters_voice\\human\\csky_1\\fight\\hit\\hit_11", "characters_voice\\human\\csky_1\\fight\\hit\\hit_12", "characters_voice\\human\\csky_1\\fight\\hit\\hit_13", "characters_voice\\human\\csky_1\\fight\\hit\\hit_2", "characters_voice\\human\\csky_1\\fight\\hit\\hit_3", "characters_voice\\human\\csky_1\\fight\\hit\\hit_4", "characters_voice\\human\\csky_1\\fight\\hit\\hit_5", "characters_voice\\human\\csky_1\\fight\\hit\\hit_6", "characters_voice\\human\\csky_1\\fight\\hit\\hit_7", "characters_voice\\human\\csky_1\\fight\\hit\\hit_8", "characters_voice\\human\\csky_1\\fight\\hit\\hit_9"},
+["psy"] = {"characters_voice\\zone_actions_olr\\psy_1", "characters_voice\\zone_actions_olr\\psy_2", "characters_voice\\zone_actions_olr\\psy_3", "characters_voice\\zone_actions_olr\\psy_4", "characters_voice\\zone_actions_olr\\psy_5"}
+},
+["ecolog"] = {
+["everyday"] = {"characters_voice\\human\\ecolog_1\\states\\idle\\idle_1", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_10", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_11", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_12", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_13", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_14", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_15", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_16", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_17", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_18", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_19", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_2", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_20", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_21", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_22", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_23", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_24", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_3", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_4", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_5", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_6", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_7", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_8", "characters_voice\\human\\ecolog_1\\states\\idle\\idle_9", "characters_voice\\zone_actions_olr\\everyday_1", "characters_voice\\zone_actions_olr\\everyday_2", "characters_voice\\zone_actions_olr\\everyday_3", "characters_voice\\zone_actions_olr\\everyday_4", "characters_voice\\zone_actions_olr\\everyday_5", "characters_voice\\zone_actions_olr\\everyday_6", "characters_voice\\zone_actions_olr\\everyday_7", "characters_voice\\zone_actions_olr\\everyday_8", "characters_voice\\zone_actions_olr\\everyday_9"},
+["jokes"] = {"characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_1", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_10", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_11", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_12", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_13", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_14", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_15", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_16", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_17", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_18", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_19", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_2", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_20", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_21", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_22", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_23", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_3", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_4", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_5", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_6", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_7", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_8", "characters_voice\\human\\ecolog_1\\talk\\jokes\\joke_9"},
+["combat"] = {"characters_voice\\human\\ecolog_1\\fight\\attack\\attack_1", "characters_voice\\human\\ecolog_1\\fight\\attack\\attack_2", "characters_voice\\human\\ecolog_1\\fight\\attack\\attack_3", "characters_voice\\human\\ecolog_1\\fight\\attack\\attack_many_1", "characters_voice\\human\\ecolog_1\\fight\\attack\\attack_many_2", "characters_voice\\human\\ecolog_1\\fight\\attack\\attack_many_3", "characters_voice\\human\\ecolog_1\\fight\\attack\\attack_many_4", "characters_voice\\human\\ecolog_1\\fight\\attack\\attack_one_1", "characters_voice\\human\\ecolog_1\\fight\\attack\\attack_one_2", "characters_voice\\human\\ecolog_1\\fight\\attack\\attack_one_3", "characters_voice\\human\\ecolog_1\\fight\\attack\\attack_one_4", "characters_voice\\human\\ecolog_1\\fight\\attack\\attack_one_5", "characters_voice\\human\\ecolog_1\\fight\\cover_fire\\cover_fire_1", "characters_voice\\human\\ecolog_1\\fight\\cover_fire\\cover_fire_2", "characters_voice\\human\\ecolog_1\\fight\\cover_fire\\cover_fire_3", "characters_voice\\human\\ecolog_1\\fight\\cover_fire\\cover_fire_4", "characters_voice\\human\\ecolog_1\\fight\\cover_fire\\cover_fire_5", "characters_voice\\human\\ecolog_1\\fight\\cover_fire\\cover_fire_6", "characters_voice\\human\\ecolog_1\\fight\\cover_fire\\cover_fire_7", "characters_voice\\human\\ecolog_1\\fight\\threat\\threat_close_1", "characters_voice\\human\\ecolog_1\\fight\\threat\\threat_close_2", "characters_voice\\human\\ecolog_1\\fight\\threat\\threat_close_3", "characters_voice\\human\\ecolog_1\\fight\\threat\\threat_close_4", "characters_voice\\human\\ecolog_1\\fight\\threat\\threat_distant_1", "characters_voice\\human\\ecolog_1\\fight\\threat\\threat_distant_2", "characters_voice\\human\\ecolog_1\\fight\\threat\\threat_distant_3", "characters_voice\\human\\ecolog_1\\fight\\threat\\threat_distant_4"},
+["panic"] = {"characters_voice\\human\\ecolog_1\\states\\panic_human\\panic_human_1", "characters_voice\\human\\ecolog_1\\states\\panic_human\\panic_human_2", "characters_voice\\human\\ecolog_1\\states\\panic_human\\panic_human_3", "characters_voice\\human\\ecolog_1\\states\\panic_human\\panic_human_4", "characters_voice\\human\\ecolog_1\\states\\panic_human\\panic_human_5"},
+["hit"] = {"characters_voice\\human\\ecolog_1\\fight\\hit\\hit_1", "characters_voice\\human\\ecolog_1\\fight\\hit\\hit_2", "characters_voice\\human\\ecolog_1\\fight\\hit\\hit_3", "characters_voice\\human\\ecolog_1\\fight\\hit\\hit_4", "characters_voice\\human\\ecolog_1\\fight\\hit\\hit_5", "characters_voice\\human\\ecolog_1\\fight\\hit\\hit_6"},
+["psy"] = {"characters_voice\\zone_actions_olr\\psy_1", "characters_voice\\zone_actions_olr\\psy_2", "characters_voice\\zone_actions_olr\\psy_3", "characters_voice\\zone_actions_olr\\psy_4", "characters_voice\\zone_actions_olr\\psy_5"}
+},
+["killer"] = {
+["everyday"] = {"characters_voice\\human\\killer_3\\states\\idle\\idle_2", "characters_voice\\human\\killer_3\\states\\idle\\idle_5", "characters_voice\\human\\killer_3\\states\\idle\\idle_6", "characters_voice\\human\\killer_3\\states\\idle\\idle_7", "characters_voice\\human\\killer_3\\states\\idle\\idle_8", "characters_voice\\human\\killer_3\\states\\idle\\idle_9"},
+["jokes"] = {},
+["combat"] = {"characters_voice\\human\\killer_3\\fight\\attack\\attack_1", "characters_voice\\human\\killer_3\\fight\\attack\\attack_2", "characters_voice\\human\\killer_3\\fight\\attack\\attack_3", "characters_voice\\human\\killer_3\\fight\\attack\\attack_4", "characters_voice\\human\\killer_3\\fight\\attack\\attack_5", "characters_voice\\human\\killer_3\\fight\\attack\\attack_6", "characters_voice\\human\\killer_3\\fight\\attack\\attack_7", "characters_voice\\human\\killer_3\\fight\\attack\\attack_8", "characters_voice\\human\\killer_3\\fight\\attack\\attack_many_1", "characters_voice\\human\\killer_3\\fight\\attack\\attack_one_1", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_1", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_10", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_11", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_12", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_13", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_14", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_15", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_16", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_17", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_2", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_3", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_4", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_5", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_6", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_7", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_8", "characters_voice\\human\\killer_3\\fight\\attack\\script_attack_9", "characters_voice\\human\\killer_3\\fight\\cover_fire\\cover_fire_1", "characters_voice\\human\\killer_3\\fight\\cover_fire\\cover_fire_2", "characters_voice\\human\\killer_3\\fight\\cover_fire\\cover_fire_3", "characters_voice\\human\\killer_3\\fight\\cover_fire\\cover_fire_4", "characters_voice\\human\\killer_3\\fight\\cover_fire\\cover_fire_5", "characters_voice\\human\\killer_3\\fight\\cover_fire\\cover_fire_6"},
+["panic"] = {"characters_voice\\human\\killer_3\\states\\panic_human\\panic_human_1", "characters_voice\\human\\killer_3\\states\\panic_human\\panic_human_2"},
+["hit"] = {"characters_voice\\human\\killer_3\\fight\\hit\\hit_1", "characters_voice\\human\\killer_3\\fight\\hit\\hit_2", "characters_voice\\human\\killer_3\\fight\\hit\\hit_3", "characters_voice\\human\\killer_3\\fight\\hit\\hit_4", "characters_voice\\human\\killer_3\\fight\\hit\\hit_5", "characters_voice\\human\\killer_3\\fight\\hit\\hit_6", "characters_voice\\human\\killer_3\\fight\\hit\\hit_7", "characters_voice\\human\\killer_3\\fight\\hit\\hit_8", "characters_voice\\human\\killer_3\\fight\\hit\\hit_9"},
+["psy"] = {"characters_voice\\zone_actions_olr\\psy_1", "characters_voice\\zone_actions_olr\\psy_2", "characters_voice\\zone_actions_olr\\psy_3", "characters_voice\\zone_actions_olr\\psy_4", "characters_voice\\zone_actions_olr\\psy_5"}
+}
+},
+["folklore"] = {{
+["id"] = "s_story_1",
+["steps"] = {{
+["who"] = "teller",
+["theme"] = "strange_story_1_0",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story1_part_0"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_agree",
+["pause"] = 500
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_1_1",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story1_part_1"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_action",
+["pause"] = 100
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_1_2",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story1_part_2"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_continue",
+["pause"] = 800
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_1_3",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story1_part_3"
+}, {
+["who"] = "reaction_all",
+["theme"] = "strange_story_belief",
+["pause"] = 0
+}}
+}, {
+["id"] = "s_story_2",
+["steps"] = {{
+["who"] = "teller",
+["theme"] = "strange_story_2_0",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story2_part_0"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_agree",
+["pause"] = 500
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_2_1",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story2_part_1"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_action",
+["pause"] = 100
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_2_2",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story2_part_2"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_continue",
+["pause"] = 800
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_2_3",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story2_part_3"
+}, {
+["who"] = "reaction_all",
+["theme"] = "strange_story_belief",
+["pause"] = 900
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_2_4",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story2_part_4"
+}, {
+["who"] = "reaction_all",
+["theme"] = "strange_story_action",
+["pause"] = 0
+}}
+}, {
+["id"] = "s_story_3",
+["steps"] = {{
+["who"] = "teller",
+["theme"] = "strange_story_3_0",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story3_part_0"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_action",
+["pause"] = 500
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_3_1",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story3_part_1"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_continue",
+["pause"] = 1500
+}}
+}, {
+["id"] = "s_story_4",
+["steps"] = {{
+["who"] = "teller",
+["theme"] = "strange_story_4_0",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story4_part_0"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_belief",
+["pause"] = 500
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_4_1",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story4_part_1"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_action",
+["pause"] = 1500
+}}
+}, {
+["id"] = "s_story_5",
+["steps"] = {{
+["who"] = "teller",
+["theme"] = "strange_story_5_0",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story5_part_0"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_belief",
+["pause"] = 500
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_5_1",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story5_part_1"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_agree",
+["pause"] = 1500
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_5_2",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story5_part_2"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_cool",
+["pause"] = 1500
+}}
+}, {
+["id"] = "s_story_6",
+["steps"] = {{
+["who"] = "teller",
+["theme"] = "strange_story_6_0",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story6_part_0"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_action",
+["pause"] = 500
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_6_1",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story6_part_1"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_action",
+["pause"] = 100
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_6_2",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story6_part_2"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_action",
+["pause"] = 800
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_6_3",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story6_part_3"
+}, {
+["who"] = "reaction_all",
+["theme"] = "strange_story_belief",
+["pause"] = 900
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_6_4",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story6_part_4"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_continue",
+["pause"] = 0
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_6_5",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story6_part_5"
+}, {
+["who"] = "reaction_all",
+["theme"] = "strange_story_final_happy",
+["pause"] = 0
+}}
+}, {
+["id"] = "s_story_7",
+["steps"] = {{
+["who"] = "teller",
+["theme"] = "strange_story_7_0",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story7_part_0"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_action",
+["pause"] = 500
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_7_1",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story7_part_1"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_continue",
+["pause"] = 100
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_7_2",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story7_part_2"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_agree",
+["pause"] = 800
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_7_3",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story7_part_3"
+}, {
+["who"] = "reaction_all",
+["theme"] = "strange_story_agree",
+["pause"] = 900
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_7_4",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story7_part_4"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_continue",
+["pause"] = 0
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_7_5",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story7_part_5"
+}, {
+["who"] = "reaction_all",
+["theme"] = "strange_story_belief",
+["pause"] = 0
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_7_6",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story7_part_6"
+}, {
+["who"] = "reaction_all",
+["theme"] = "strange_story_final_happy",
+["pause"] = 0
+}}
+}, {
+["id"] = "s_story_8",
+["steps"] = {{
+["who"] = "teller",
+["theme"] = "strange_story_8_0",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story8_part_0"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_cool",
+["pause"] = 500
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_8_1",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story8_part_1"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_continue",
+["pause"] = 1500
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_8_2",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story8_part_2"
+}, {
+["who"] = "reaction_all",
+["theme"] = "strange_story_final_tragic",
+["pause"] = 1500
+}}
+}, {
+["id"] = "s_story_9",
+["steps"] = {{
+["who"] = "teller",
+["theme"] = "strange_story_9_0",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story9_part_0"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_agree",
+["pause"] = 500
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_9_1",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story9_part_1"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_action",
+["pause"] = 100
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_9_2",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story9_part_2"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_agree",
+["pause"] = 800
+}}
+}, {
+["id"] = "s_story_10",
+["steps"] = {{
+["who"] = "teller",
+["theme"] = "strange_story_10_0",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story10_part_0"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_agree",
+["pause"] = 500
+}}
+}, {
+["id"] = "s_story_11",
+["steps"] = {{
+["who"] = "teller",
+["theme"] = "strange_story_11_0",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story11_part_0"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_continue",
+["pause"] = 500
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_11_1",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story11_part_1"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_belief",
+["pause"] = 100
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_11_2",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story11_part_2"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_agree",
+["pause"] = 800
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_11_3",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story11_part_3"
+}, {
+["who"] = "reaction_all",
+["theme"] = "strange_story_cool",
+["pause"] = 900
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_11_4",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story11_part_4"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_continue",
+["pause"] = 0
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_11_5",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story11_part_5"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_action",
+["pause"] = 0
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_11_6",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story11_part_6"
+}, {
+["who"] = "reaction_all",
+["theme"] = "strange_story_cool",
+["pause"] = 0
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_11_7",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story11_part_7"
+}, {
+["who"] = "reaction",
+["theme"] = "strange_story_continue",
+["pause"] = 0
+}, {
+["who"] = "teller",
+["theme"] = "strange_story_11_8",
+["pause"] = 1000,
+["sound"] = "characters_voice\\human\\story\\story11_part_8"
+}, {
+["who"] = "reaction_all",
+["theme"] = "strange_story_belief",
+["pause"] = 0
+}}
+}},
+["thought_pools"] = {
+["emission"] = 8,
+["psi_storm"] = 8,
+["rain"] = 6,
+["heavy_rain"] = 3,
+["rain_end"] = 3,
+["clear"] = 3,
+["partly"] = 3,
+["cloudy"] = 3,
+["fog"] = 3,
+["storm"] = 3,
+["hunger"] = 3,
+["thirst"] = 3,
+["idle"] = 6,
+["sleepy"] = 2,
+["travel"] = 2
+},
+["thought_profiles"] = {
+["bandit"] = {
+["emission"] = 8,
+["psi_storm"] = 8,
+["rain"] = 6,
+["heavy_rain"] = 3,
+["rain_end"] = 3,
+["clear"] = 3,
+["partly"] = 3,
+["cloudy"] = 3,
+["fog"] = 3,
+["storm"] = 3,
+["hunger"] = 3,
+["thirst"] = 3,
+["idle"] = 6,
+["sleepy"] = 2,
+["travel"] = 2
+},
+["killer"] = {
+["emission"] = 3,
+["psi_storm"] = 3,
+["rain"] = 2,
+["heavy_rain"] = 2,
+["rain_end"] = 2,
+["clear"] = 2,
+["partly"] = 2,
+["cloudy"] = 2,
+["fog"] = 2,
+["storm"] = 2,
+["hunger"] = 2,
+["thirst"] = 2,
+["idle"] = 4,
+["sleepy"] = 2,
+["travel"] = 2
+},
+["army"] = {
+["emission"] = 3,
+["psi_storm"] = 3,
+["rain"] = 2,
+["heavy_rain"] = 2,
+["rain_end"] = 2,
+["clear"] = 2,
+["partly"] = 2,
+["cloudy"] = 2,
+["fog"] = 2,
+["storm"] = 2,
+["hunger"] = 2,
+["thirst"] = 2,
+["idle"] = 4,
+["sleepy"] = 2,
+["travel"] = 2
+},
+["dolg"] = {
+["emission"] = 3,
+["psi_storm"] = 3,
+["rain"] = 2,
+["heavy_rain"] = 2,
+["rain_end"] = 2,
+["clear"] = 2,
+["partly"] = 2,
+["cloudy"] = 2,
+["fog"] = 2,
+["storm"] = 2,
+["hunger"] = 2,
+["thirst"] = 2,
+["idle"] = 4,
+["sleepy"] = 2,
+["travel"] = 2
+},
+["freedom"] = {
+["emission"] = 3,
+["psi_storm"] = 3,
+["rain"] = 2,
+["heavy_rain"] = 2,
+["rain_end"] = 2,
+["clear"] = 2,
+["partly"] = 2,
+["cloudy"] = 2,
+["fog"] = 2,
+["storm"] = 2,
+["hunger"] = 2,
+["thirst"] = 2,
+["idle"] = 4,
+["sleepy"] = 2,
+["travel"] = 2
+},
+["monolith"] = {
+["emission"] = 3,
+["psi_storm"] = 3,
+["rain"] = 2,
+["heavy_rain"] = 2,
+["rain_end"] = 2,
+["clear"] = 2,
+["partly"] = 2,
+["cloudy"] = 2,
+["fog"] = 2,
+["storm"] = 2,
+["hunger"] = 2,
+["thirst"] = 2,
+["idle"] = 4,
+["sleepy"] = 2,
+["travel"] = 2
+},
+["csky"] = {
+["emission"] = 3,
+["psi_storm"] = 3,
+["rain"] = 2,
+["heavy_rain"] = 2,
+["rain_end"] = 2,
+["clear"] = 2,
+["partly"] = 2,
+["cloudy"] = 2,
+["fog"] = 2,
+["storm"] = 2,
+["hunger"] = 2,
+["thirst"] = 2,
+["idle"] = 4,
+["sleepy"] = 2,
+["travel"] = 2
+},
+["ecolog"] = {
+["emission"] = 3,
+["psi_storm"] = 3,
+["rain"] = 2,
+["heavy_rain"] = 2,
+["rain_end"] = 2,
+["clear"] = 2,
+["partly"] = 2,
+["cloudy"] = 2,
+["fog"] = 2,
+["storm"] = 2,
+["hunger"] = 2,
+["thirst"] = 2,
+["idle"] = 4,
+["sleepy"] = 2,
+["travel"] = 2
+}
+},
+["menu_layouts"] = {
+[1] = {{{478.0, 114.0, 68, 68}, {450.0, 185.0, 124, 18}, {450.0, 204.0, 124, 18}}},
+[2] = {{{478.0, 114.0, 68, 68}, {450.0, 185.0, 124, 18}, {450.0, 204.0, 124, 18}}, {{478.0, 524.0, 68, 68}, {450.0, 595.0, 124, 18}, {450.0, 614.0, 124, 18}}},
+[3] = {{{478.0, 114.0, 68, 68}, {450.0, 185.0, 124, 18}, {450.0, 204.0, 124, 18}}, {{645.535, 415.5, 68, 68}, {617.535, 486.5, 124, 18}, {617.535, 505.5, 124, 18}}, {{310.465, 415.5, 68, 68}, {282.465, 486.5, 124, 18}, {282.465, 505.5, 124, 18}}},
+[4] = {{{478.0, 114.0, 68, 68}, {450.0, 185.0, 124, 18}, {450.0, 204.0, 124, 18}}, {{683.0, 319.0, 68, 68}, {655.0, 390.0, 124, 18}, {655.0, 409.0, 124, 18}}, {{478.0, 524.0, 68, 68}, {450.0, 595.0, 124, 18}, {450.0, 614.0, 124, 18}}, {{273.0, 319.0, 68, 68}, {245.0, 390.0, 124, 18}, {245.0, 409.0, 124, 18}}},
+[5] = {{{478.0, 114.0, 68, 68}, {450.0, 185.0, 124, 18}, {450.0, 204.0, 124, 18}}, {{678.967, 255.652, 68, 68}, {650.967, 326.652, 124, 18}, {650.967, 345.652, 124, 18}}, {{550.496, 502.848, 68, 68}, {522.496, 573.848, 124, 18}, {522.496, 592.848, 124, 18}}, {{405.504, 502.848, 68, 68}, {377.504, 573.848, 124, 18}, {377.504, 592.848, 124, 18}}, {{277.033, 255.652, 68, 68}, {249.033, 326.652, 124, 18}, {249.033, 345.652, 124, 18}}},
+[6] = {{{478.0, 114.0, 68, 68}, {450.0, 185.0, 124, 18}, {450.0, 204.0, 124, 18}}, {{669.535, 214.5, 68, 68}, {641.535, 285.5, 124, 18}, {641.535, 304.5, 124, 18}}, {{645.535, 415.5, 68, 68}, {617.535, 486.5, 124, 18}, {617.535, 505.5, 124, 18}}, {{478.0, 524.0, 68, 68}, {450.0, 595.0, 124, 18}, {450.0, 614.0, 124, 18}}, {{310.465, 415.5, 68, 68}, {282.465, 486.5, 124, 18}, {282.465, 505.5, 124, 18}}, {{286.465, 214.5, 68, 68}, {258.465, 285.5, 124, 18}, {258.465, 304.5, 124, 18}}}
+, [7] = {{{478.0, 114.0, 68, 68}, {450.0, 185.0, 124, 18}, {450.0, 204.0, 124, 18}}, {{638.275, 191.185, 68, 68}, {610.275, 262.185, 124, 18}, {610.275, 281.185, 124, 18}}, {{677.86, 364.617, 68, 68}, {649.86, 435.617, 124, 18}, {649.86, 454.617, 124, 18}}, {{566.946, 503.699, 68, 68}, {538.946, 574.699, 124, 18}, {538.946, 593.699, 124, 18}}, {{389.054, 503.699, 68, 68}, {361.054, 574.699, 124, 18}, {361.054, 593.699, 124, 18}}, {{278.14, 364.617, 68, 68}, {250.14, 435.617, 124, 18}, {250.14, 454.617, 124, 18}}, {{317.725, 191.185, 68, 68}, {289.725, 262.185, 124, 18}, {289.725, 281.185, 124, 18}}}, [8] = {{{478.0, 114.0, 68, 68}, {450.0, 185.0, 124, 18}, {450.0, 204.0, 124, 18}}, {{622.957, 174.043, 68, 68}, {594.957, 245.043, 124, 18}, {594.957, 264.043, 124, 18}}, {{683.0, 319.0, 68, 68}, {655.0, 390.0, 124, 18}, {655.0, 409.0, 124, 18}}, {{622.957, 463.957, 68, 68}, {594.957, 534.957, 124, 18}, {594.957, 553.957, 124, 18}}, {{478.0, 524.0, 68, 68}, {450.0, 595.0, 124, 18}, {450.0, 614.0, 124, 18}}, {{333.043, 463.957, 68, 68}, {305.043, 534.957, 124, 18}, {305.043, 553.957, 124, 18}}, {{273.0, 319.0, 68, 68}, {245.0, 390.0, 124, 18}, {245.0, 409.0, 124, 18}}, {{333.043, 174.043, 68, 68}, {305.043, 245.043, 124, 18}, {305.043, 264.043, 124, 18}}}},
+["menu_line_counts"] = {
+["guitar"] = 2,
+["harmonica"] = 2,
+["smoke_sit"] = 2,
+["sit"] = 2,
+["sit_relax"] = 2,
+["sleep"] = 2,
+["fold_arms"] = 2,
+["bread"] = 2,
+["sausage"] = 2,
+["vodka"] = 2,
+["energy"] = 2,
+["binocular"] = 2,
+["guard_short"] = 2,
+["wave"] = 2,
+["refuse"] = 1,
+["radio"] = 2,
+["scanner"] = 2,
+["rest"] = 1,
+["food"] = 2,
+["watch"] = 1,
+["gestures"] = 2,
+["phrases"] = 1,
+["jokes"] = 1,
+["everyday"] = 1,
+["folklore"] = 1
+},
+["menu_line_counts_by_language"] = {
+["rus"] = {
+["guitar"] = 2,
+["harmonica"] = 2,
+["smoke_sit"] = 2,
+["sit"] = 2,
+["sit_relax"] = 2,
+["sleep"] = 2,
+["fold_arms"] = 2,
+["bread"] = 2,
+["sausage"] = 2,
+["vodka"] = 2,
+["energy"] = 2,
+["binocular"] = 2,
+["guard_short"] = 2,
+["wave"] = 2,
+["refuse"] = 1,
+["radio"] = 2,
+["scanner"] = 2,
+["rest"] = 1,
+["food"] = 1,
+["watch"] = 1,
+["gestures"] = 2,
+["phrases"] = 1,
+["jokes"] = 1,
+["everyday"] = 1,
+["folklore"] = 1
+},
+["eng"] = {
+["guitar"] = 2,
+["harmonica"] = 2,
+["smoke_sit"] = 2,
+["sit"] = 2,
+["sit_relax"] = 2,
+["sleep"] = 2,
+["fold_arms"] = 2,
+["bread"] = 2,
+["sausage"] = 2,
+["vodka"] = 2,
+["energy"] = 2,
+["binocular"] = 2,
+["guard_short"] = 2,
+["wave"] = 2,
+["refuse"] = 1,
+["radio"] = 2,
+["scanner"] = 2,
+["rest"] = 1,
+["food"] = 2,
+["watch"] = 1,
+["gestures"] = 2,
+["phrases"] = 1,
+["jokes"] = 1,
+["everyday"] = 1,
+["folklore"] = 1
+}
+},
+["voices"] = {"characters_voice\\human\\stalker_1\\states\\idle\\idle_1", "characters_voice\\human\\stalker_1\\states\\idle\\idle_10", "characters_voice\\human\\stalker_1\\states\\idle\\idle_11", "characters_voice\\human\\stalker_1\\states\\idle\\idle_12", "characters_voice\\human\\stalker_1\\states\\idle\\idle_13", "characters_voice\\human\\stalker_1\\states\\idle\\idle_14", "characters_voice\\human\\stalker_1\\states\\idle\\idle_15", "characters_voice\\human\\stalker_1\\states\\idle\\idle_16", "characters_voice\\human\\stalker_1\\states\\idle\\idle_17", "characters_voice\\human\\stalker_1\\states\\idle\\idle_18", "characters_voice\\human\\stalker_1\\states\\idle\\idle_19", "characters_voice\\human\\stalker_1\\states\\idle\\idle_2", "characters_voice\\human\\stalker_1\\states\\idle\\idle_20", "characters_voice\\human\\stalker_1\\states\\idle\\idle_21", "characters_voice\\human\\stalker_1\\states\\idle\\idle_22", "characters_voice\\human\\stalker_1\\states\\idle\\idle_23", "characters_voice\\human\\stalker_1\\states\\idle\\idle_24", "characters_voice\\human\\stalker_1\\states\\idle\\idle_25", "characters_voice\\human\\stalker_1\\states\\idle\\idle_26", "characters_voice\\human\\stalker_1\\states\\idle\\idle_27", "characters_voice\\human\\stalker_1\\states\\idle\\idle_3", "characters_voice\\human\\stalker_1\\states\\idle\\idle_4", "characters_voice\\human\\stalker_1\\states\\idle\\idle_5", "characters_voice\\human\\stalker_1\\states\\idle\\idle_6", "characters_voice\\human\\stalker_1\\states\\idle\\idle_7", "characters_voice\\human\\stalker_1\\states\\idle\\idle_8", "characters_voice\\human\\stalker_1\\states\\idle\\idle_9"}
+}
+end

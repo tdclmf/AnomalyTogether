@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="windows-1250"?>
+<string_table>
+	<string id="st_at_reviving"><text>REVIVING</text></string>
+	<string id="st_at_revive_action"><text>REVIVE</text></string>
+	<string id="st_at_hold"><text>Hold</text></string>
+	<string id="st_at_news_downed"><text>%s is badly wounded and needs help!</text></string>
+	<string id="st_at_downed_self"><text>YOU ARE WOUNDED</text></string>
+	<string id="st_at_died"><text>%s HAS DIED</text></string>
+	<string id="st_at_died_body"><text>The squad returns to the last save.</text></string>
+	<string id="st_at_wipe"><text>EVERYONE IS DOWN</text></string>
+	<string id="st_at_wipe_body"><text>Nobody is left to help.</text></string>
+	<string id="st_at_left"><text>A PLAYER LEFT</text></string>
+	<string id="st_at_reload_in"><text>Reloading in %d s</text></string>
+	<string id="ui_mm_at_join"><text>Join game</text></string>
+	<string id="st_at_options_host_owned"><text>These settings belong to the host and cannot be changed here. The host's values are in effect for this session.</text></string>
+	<!-- captions of stock message_box_direct_ip, undefined by stock text tables -->
+	<string id="mm_mp_host_port"><text>Address</text></string>
+	<string id="mm_mp_password"><text>Password</text></string>
+	<string id="st_at_discord_alive"><text>Alive</text></string>
+	<string id="st_at_discord_wounded"><text>Wounded</text></string>
+	<string id="st_at_give_item"><text>Transfer to</text></string>
+	<string id="st_at_give_money"><text>Transfer money</text></string>
+	<string id="st_at_money_title"><text>MONEY TRANSFER</text></string>
+	<string id="st_at_money_balance"><text>Available: %s RU</text></string>
+	<string id="st_at_money_amount"><text>Amount:</text></string>
+	<string id="st_at_money_send"><text>Transfer</text></string>
+	<string id="st_at_money_cancel"><text>Cancel</text></string>
+	<string id="st_at_money_nobody"><text>No other living players are online.</text></string>
+	<string id="st_at_money_bad_amount"><text>Enter an amount between 1 and your available balance.</text></string>
+	<string id="st_at_gave_item"><text>%s - transferred to %s</text></string>
+	<string id="st_at_got_item"><text>%s - received from %s</text></string>
+	<string id="st_at_give_some"><text>Transfer some to</text></string>
+	<string id="st_at_stack_title"><text>TRANSFER ITEMS</text></string>
+	<string id="st_at_stack_size"><text>%s - in stack: %s</text></string>
+	<string id="st_at_stack_amount"><text>Quantity:</text></string>
+	<string id="st_at_stack_bad_amount"><text>Enter a quantity between 1 and the stack size.</text></string>
+	<string id="st_at_items_count"><text>%s x%s</text></string>
+	<string id="st_at_gave_money"><text>%s RU - transferred to %s</text></string>
+	<string id="st_at_got_money"><text>%s RU - received from %s</text></string>
+	<string id="st_at_join_esc_hint"><text>Esc - cancel joining</text></string>
+	<string id="st_at_host_closed"><text>Connection to the host was lost.</text></string>
+</string_table>

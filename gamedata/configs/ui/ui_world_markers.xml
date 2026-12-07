@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8"?>
+<w>
+    <personal_marker_icon x="0" y="0" width="22" height="22" stretch="1">
+        <texture a="255">world_markers\world_markers_marker_personal</texture>
+    </personal_marker_icon>
+    <team_marker_icon x="0" y="0" width="22" height="22" stretch="1">
+        <texture a="255">world_markers\world_markers_marker_team</texture>
+    </team_marker_icon>
+    <temporary_marker_icon x="0" y="0" width="22" height="22" stretch="1">
+        <texture a="255">world_markers\world_markers_marker_temporary</texture>
+    </temporary_marker_icon>
+
+    <marker_distance_label_small x="0" y="0" width="240" height="12">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="arial_14"/>
+    </marker_distance_label_small>
+    <marker_description_label_small x="0" y="0" width="240" height="12">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="arial_14"/>
+    </marker_description_label_small>
+    <marker_owner_label_small x="0" y="0" width="240" height="12">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="arial_14"/>
+    </marker_owner_label_small>
+
+    <marker_distance_label x="0" y="0" width="240" height="16">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="letterica16"/>
+    </marker_distance_label>
+    <marker_description_label x="0" y="0" width="240" height="16">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="letterica16"/>
+    </marker_description_label>
+    <marker_owner_label x="0" y="0" width="240" height="16">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="letterica16"/>
+    </marker_owner_label>
+
+    <marker_distance_label_large x="0" y="0" width="240" height="18">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="letterica18"/>
+    </marker_distance_label_large>
+    <marker_description_label_large x="0" y="0" width="240" height="18">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="letterica18"/>
+    </marker_description_label_large>
+    <marker_owner_label_large x="0" y="0" width="240" height="18">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="letterica18"/>
+    </marker_owner_label_large>
+
+    <task_storyline_icon x="0" y="0" width="16" height="16" stretch="1">
+        <texture>ui_inGame2_PDA_icon_Primary_mission</texture>
+        <static_border x="-4" y="-4" width="24" height="24" stretch="1" light_anim="ui_slow_blinking_alpha" la_cyclic="1" la_texture="1" la_text="0" la_alpha="1">
+            <texture r="242" g="231" b="11">ui_pda2_stask_last_02</texture>
+        </static_border>
+    </task_storyline_icon>
+    <task_secondary_icon x="0" y="0" width="16" height="16" stretch="1">
+        <texture>ui_inGame2_PDA_icon_Secondary_mission</texture>
+        <static_border x="-4" y="-4" width="24" height="24" stretch="1" light_anim="ui_slow_blinking_alpha" la_cyclic="1" la_texture="1" la_text="0" la_alpha="1">
+            <texture>ui_pda2_stask_last_02</texture>
+        </static_border>
+    </task_secondary_icon>
+    <task_distance_label_small x="0" y="0" width="320" height="12">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="arial_14"/>
+    </task_distance_label_small>
+    <task_title_label_small x="0" y="0" width="320" height="12">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="arial_14"/>
+    </task_title_label_small>
+    <task_distance_label x="0" y="0" width="320" height="16">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="letterica16"/>
+    </task_distance_label>
+    <task_title_label x="0" y="0" width="320" height="16">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="letterica16"/>
+    </task_title_label>
+    <task_distance_label_large x="0" y="0" width="320" height="18">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="letterica18"/>
+    </task_distance_label_large>
+    <task_title_label_large x="0" y="0" width="320" height="18">
+        <text r="255" g="255" b="255" a="255" align="c" vert_align="c" font="letterica18"/>
+    </task_title_label_large>
+
+    <description_editor x="312" y="300" width="400" height="150">
+        <frame_base x="0" y="0" width="400" height="150" stretch="1">
+            <texture a="255">world_markers\world_markers_editor_panel</texture>
+        </frame_base>
+        <title x="20" y="13" width="360" height="24">
+            <text r="210" g="218" b="218" a="255" align="c" vert_align="c" font="letterica18">st_world_markers_editor_title</text>
+        </title>
+        <edit x="25" y="55" width="350" height="30" max_symb_count="120">
+            <text x="5" r="245" g="245" b="245" a="255" font="letterica16" vert_align="c"/>
+            <texture r="105" g="112" b="114" a="255">ui_inGame2_edit_box_2</texture>
+        </edit>
+        <save_button x="25" y="104" width="168" height="30" check_mode="0">
+            <window_name>description_save</window_name>
+            <text y="2" r="245" g="250" b="250" a="255" align="c" vert_align="c" font="letterica16">st_world_markers_editor_save</text>
+            <texture r="184" g="218" b="230" a="255">ui_button_ordinary</texture>
+        </save_button>
+        <cancel_button x="207" y="104" width="168" height="30" check_mode="0">
+            <window_name>description_cancel</window_name>
+            <text y="2" r="250" g="245" b="245" a="255" align="c" vert_align="c" font="letterica16">st_world_markers_editor_cancel</text>
+            <texture r="230" g="188" b="188" a="255">ui_button_ordinary</texture>
+        </cancel_button>
+    </description_editor>
+
+    <live_config x="162" y="410" width="700" height="330" stretch="1">
+        <frame x="0" y="0" width="700" height="330" stretch="1">
+            <texture r="150" g="150" b="150" a="150">ui_icons_PDA_tooltips</texture>
+        </frame>
+
+        <scroll x="20" y="10" width="660" height="320" right_ident="0" left_ident="0" top_indent="0" bottom_indent="0" vert_interval="0" always_show_scroll="0"/>
+        <st x="0" y="0" width="660" height="30"/>
+
+        <divider x="0" y="0" width="640" height="16" stretch="1">
+            <line x="0" y="0" width="640" height="16" stretch="1">
+                <texture r="200" g="200" b="200" a="255">ui_inGame2_opt_slider_bar_back</texture>
+            </line>
+        </divider>
+
+        <cap x="0" y="0" width="97.5" height="20" stretch="1">
+            <text r="200" g="200" b="200" align="l" vert_align="c" font="letterica16"/>
+        </cap>
+
+        <num x="115" y="0" width="245" height="20" stretch="1">
+            <text complex_mode="1" r="200" g="150" b="100" align="c" vert_align="c" font="letterica16"/>
+        </num>
+
+        <color_preview x="310" y="-12" width="12" height="48" stretch="1">
+            <texture r="255" g="255" b="255" a="255">world_markers\world_markers_color_preview</texture>
+        </color_preview>
+
+        <key_bind_frame x="352.5" y="0" width="275" height="24" stretch="1">
+            <texture>ui_stroketextbox</texture>
+        </key_bind_frame>
+
+        <key_bind_button x="352.5" y="0" width="275" height="24" stretch="1">
+            <texture>ui_button_inv</texture>
+        </key_bind_button>
+
+        <key_bind_text x="352.5" y="0" width="275" height="24" stretch="1">
+            <text r="200" g="200" b="200" align="c" vert_align="c" font="letterica16"/>
+        </key_bind_text>
+
+        <track x="352.5" y="2" width="275" height="16" stretch="1" step="1.0"/>
+    </live_config>
+
+</w>

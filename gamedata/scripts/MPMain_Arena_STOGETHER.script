@@ -1,0 +1,852 @@
+-- MPMain_Arena_STOGETHER: the Bar arena logic runs on the host for the fighters it fixes when a fight is agreed; the host scales the enemies and splits the prize, each fighter's machine stows their own things, gets the fight gear and takes a place in the row.
+
+local REACH = 15 -- metres from the arena manager within which a player is in the fight
+local SPREAD = 1.6 -- metres between fighters standing side by side
+local BOX, BOX_USED = "bar_arena_inventory_box", "bar_arena_inventory_box_2"
+local GEAR = "at_arena_stowed"
+local WORN = "at_arena_worn"
+local LAST_SLOT = 18 -- the last inventory slot of this engine (the custom ones included)
+local OUTFIT_SLOT, HELMET_SLOT = 7, 12
+local ALERT_MIN, ALERT_MAX = 5, 15 -- seconds after the fight begins before a stalker learns where a fighter is
+
+local PRIZES = { 1000, 2000, 3000, 4000, 6000, 8000, 10000, 10000 } -- what the stock reward pays after fight 1..8
+local OLD_ARENA_INFOS = { "bar_arena_1000_r", "bar_arena_2000_r", "bar_arena_3000_r", "bar_arena_5000_r", "bar_arena_20_p", "bar_arena_50_p", "bar_arena_100_p" }
+local OLD_WIPED_INFOS = { "bar_arena_start", "bar_arena_1000_r", "bar_arena_2000_r", "bar_arena_3000_r", "bar_arena_5000_r",
+    "bar_arena_20_p", "bar_arena_50_p", "bar_arena_100_p", "bar_arena_start_introduce", "bar_arena_spawn_monstr", "bar_arena_monstr_ready",
+    "bar_arena_monstr_dead", "bar_arena_actor_victory", "bar_arena_actor_lose", "bar_arena_actor_afraid", "bar_arena_actor_dead",
+    "bar_arena_pseudodog_choosen", "bar_arena_snork_choosen", "bar_arena_bloodsucker_choosen", "bar_arena_burer_choosen", "bar_arena_savage_choosen" }
+for tens = 1, 9 do
+    table.insert(OLD_WIPED_INFOS, "bar_arena_fight_" .. tens .. "0")
+end
+local FIGHT_INFOS = { "bar_arena_fight", "bar_arena_fight_begin" } -- what a fight in progress is made of, with the numbered ones below
+for fight = 1, 8 do
+    table.insert(FIGHT_INFOS, "bar_arena_fight_" .. fight)
+    for stalker = 1, 6 do
+        table.insert(FIGHT_INFOS, "bar_arena_fight_" .. fight .. "_stalker_" .. stalker .. "_die")
+    end
+end
+
+-- the old arena: a bet, then one mutant after another in the cage
+local MUTANTS = { "pseudodog", "snork", "bloodsucker", "burer", "savage" }
+
+local OLD_arena_teleport = xr_effects.bar_arena_teleport
+local OLD_weapon_slot = xr_effects.bar_arena_weapon_slot
+local OLD_teleport_actor = xr_effects.teleport_actor
+local OLD_spawn_object = xr_effects.spawn_object
+local OLD_make_enemy = xr_effects.make_enemy
+local OLD_prize = dialogs_bar.new_arena_give_reward
+local OLD_old_prize = dialogs_bar.arena_give_reward
+local OLD_has_prize = dialogs_bar.arena_has_reward
+local OLD_kill_stats = game_statistics.npc_on_death_callback
+local OLD_rank_stalker = xr_conditions.bar_actor_rank_stalker
+local OLD_rank_veteran = xr_conditions.bar_actor_rank_veteran
+local OLD_peace_eval = gameplay_peace_zone and gameplay_peace_zone.on_enemy_eval
+local OLD_peace_hit = gameplay_peace_zone and gameplay_peace_zone.npc_on_before_hit
+local OLD_no_ff_hit = grok_no_npc_friendly_fire and grok_no_npc_friendly_fire.npc_on_before_hit
+-- what arena stalkers meant to fight feel for each other, and an ally for a player, whatever their factions are
+local HATE, FRIEND = -3000, 2000
+local ENEMY_COMMUNITY = "arena_enemy" -- an arena stalker of any other community fights on the players' side
+local logic_audience -- the audience of the logic objects, which Patch takes from MPMain_Logic
+
+local roster = {} -- host: ids of the players in the current fight
+local fought = {} -- host: the players who went into the arena
+local fell = {} -- host: the fighters who were revived outside the arena
+local foes = {} -- host: ids of the enemies of the current fight that were spawned in copies and are still standing
+local held = {} -- host: the infos that would end the fight, kept back until the last of those enemies falls
+local spawned = {} -- host: section -> ids of the copies spawned for it; the story id registry knows one of them
+local rank -- this machine: the fighter's place in the row, fixed by the host when the fight is agreed
+local fighting = false -- this player is in the arena: the gear that arrives is put on
+local fallen = false -- this player died in the fight and was already brought out, the end of the fight does not move them again
+
+-- PRIZE: the stock reward pays only the player who talks to the manager and wipes the shared prize infos at once.
+-- Here whoever collects it, every fighter who really fought is paid an equal share: the one at the manager sees it as a card
+-- in his dialog, the others in the news. The infos are wiped with it, so nobody is offered the prize a second time.
+
+local function fighters()
+    local players = {}
+    for id, player in pairs(CoopManager:Players()) do
+        if fought[id] then
+            players[#players + 1] = player
+        end
+    end
+    return players
+end
+
+local function prize()
+    for fight, money in ipairs(PRIZES) do
+        if has_alife_info("bar_arena_fight_" .. fight .. "_reward") then
+            return money
+        end
+    end
+    return 0
+end
+
+-- the old arena pays 1000 for each mutant beaten, times what the bet promised
+local function old_prize()
+    local total = 0
+    for _, mutant in ipairs(MUTANTS) do
+        if has_alife_info("bar_arena_" .. mutant .. "_defeated") then
+            total = total + 1000
+        end
+    end
+    local bet = has_alife_info("bar_arena_20_p") and 1.5 or has_alife_info("bar_arena_50_p") and 2 or has_alife_info("bar_arena_100_p") and 3 or 0
+    return total * bet
+end
+
+-- what the stock rewards do besides paying db.actor
+local function wipe_prize()
+    db.actor:give_info_portion("bar_arena_reset")
+    for fight = 1, 8 do
+        db.actor:disable_info_portion("bar_arena_fight_" .. fight .. "_reward")
+    end
+    db.actor:disable_info_portion("bar_arena_fight")
+    db.actor:disable_info_portion("bar_arena_fight_begin")
+    game_statistics.increment_statistic("arena_battles")
+end
+
+local function wipe_old_prize()
+    db.actor:give_info_portion("bar_old_arena_reset")
+    xr_zones.purge_arena_items("bar_old_arena")
+    for _, info in ipairs(OLD_WIPED_INFOS) do
+        db.actor:disable_info_portion(info)
+    end
+    game_statistics.increment_statistic("arena_battles")
+end
+
+-- the prize is offered to the fighters; a player who stayed out sees the other topics instead. Nobody entered the arena when the
+-- fight began (a save loaded mid-fight): the stock reward serves whoever asks.
+local function arena_has_reward()
+    return OLD_has_prize() and (not next(fought) or fought[db.actor:id()])
+end
+
+-- stock: no prize infos and no old-arena infos; here a prize waiting for somebody else does not hide the other topics
+local function arena_hasnt_reward()
+    if arena_has_reward() then
+        return false
+    end
+    for _, info in ipairs(OLD_ARENA_INFOS) do
+        if has_alife_info(info) then
+            return false
+        end
+    end
+    return true
+end
+
+-- Each fighter is paid in his own context. The one in the dialog gets the stock card in his window (it has been held until the
+-- open); the others are not talking, so the stock money news reaches them as news.
+-- The shares are whole roubles: the roubles that do not divide go one each, the collector first, then the others by id.
+-- The host's setting "Split the arena prize" turns the division off.
+-- Whoever did not collect it is told in the news and in the chat who did; a prize paid at the next fight's agreement has no collector.
+local function show_paid(paid, collector)
+    db.actor:give_game_news(game.translate_string("general_in_money"), tostring(paid), "ui_inGame2_Dengi_polucheni", 0, 3000)
+    if collector then
+        MPMain_Chat_STOGETHER.AddLine(string.format(game.translate_string("st_coop_arena_paid"), collector, paid))
+    end
+end
+
+function OnArenaPaid(data)
+    show_paid(data.paid, data.collector)
+end
+
+local function pay_fighters(first, second, total)
+    local players, me = fighters(), db.actor:id()
+    table.sort(players, function(a, b)
+        if (a:id() == me) ~= (b:id() == me) then
+            return a:id() == me
+        end
+        return a:id() < b:id()
+    end)
+    -- with the split off every fighter is paid the whole prize
+    local split = ui_options.get("anomaly_together/at_game/arena_split")
+    local share = split and math.floor(total / #players) or total
+    local extra = split and total - share * #players or 0
+    for index, player in ipairs(players) do
+        local paid = share + (index <= extra and 1 or 0)
+        if player:id() == me then
+            dialogs.relocate_money_to_actor(first, second, paid)
+        else
+            -- the news is shown by the player's own machine: the stock one is a talk-window card while the host conducts a dialog
+            player:give_money(paid)
+            local collector = first and db.actor:character_name()
+            if player:id() == 0 then
+                IRunAs(player, nil, show_paid, paid, collector)
+            else
+                IRpcToActor(player, "MPMain_Arena_STOGETHER", "OnArenaPaid", ISerialize({ paid = paid, collector = collector }))
+            end
+        end
+    end
+end
+
+local function new_arena_give_reward(first, second)
+    if #fighters() == 0 then
+        return OLD_prize(first, second)
+    end
+    pay_fighters(first, second, prize())
+    wipe_prize()
+end
+
+local function arena_give_reward(first, second)
+    if #fighters() == 0 then
+        return OLD_old_prize(first, second)
+    end
+    pay_fighters(first, second, old_prize())
+    wipe_old_prize()
+    fought = {}
+end
+
+-- A prize nobody collected is paid to the fighters when the next fight is agreed: the prize infos are wiped for the new fight.
+local function settle_prize()
+    if prize() == 0 or #fighters() == 0 then
+        return
+    end
+    pay_fighters(nil, nil, prize())
+    wipe_prize()
+end
+
+-- RANK: the stock thresholds, asked of whoever talks to the manager (modxml_coop_arena puts these into his dialogs).
+-- The stock zone that set "bar_arena_rank_false" for everybody never finds the rank too low here.
+
+function speaker_rank_ok()
+    if has_alife_info("bar_arena_fight_6_done") then
+        return OLD_rank_veteran()
+    end
+    return not has_alife_info("bar_arena_fight_3_done") or OLD_rank_stalker()
+end
+
+function speaker_rank_low()
+    return not speaker_rank_ok()
+end
+
+-- FIGHTERS: fixed when the fight is agreed; the logic of the arena objects shows its effects to them and to nobody else
+-- The old arena is one bet over several mutants: whoever fought in one is paid at the end, so only the first of them starts the list over.
+local function build_roster(old)
+    if old then
+        foes, held, spawned = {}, {}, {}
+    else
+        settle_prize()
+        fought, fell, foes, held, spawned = {}, {}, {}, {}, {}
+    end
+    local manager = get_story_object("bar_arena_manager")
+    local ids = {}
+    for id, player in pairs(CoopManager:Players()) do
+        if player:position():distance_to(manager:position()) <= REACH then
+            ids[#ids + 1] = id
+        end
+    end
+    table.sort(ids)
+    roster = {}
+    for index, id in ipairs(ids) do
+        roster[id] = true
+        IRpcToActor(CoopManager:Players()[id], "MPMain_Arena_STOGETHER", "OnArenaPlace", ISerialize({ place = index - 1 }))
+    end
+end
+
+local function audience(object, anchor)
+    if not next(roster) then
+        return logic_audience(object, anchor)
+    end
+    local file = db.storage[object:id()].ini_filename
+    if not (file:find("bar_arena_triger", 1, true) or file:find("bar_arena_comment_fight", 1, true)) then
+        return logic_audience(object, anchor)
+    end
+    local players = {}
+    for id in pairs(roster) do
+        local player = CoopManager:Players()[id]
+        if player then
+            players[#players + 1] = player
+        end
+    end
+    return players
+end
+
+-- ENEMIES: with "Scale arena enemies" on, the trigger's spawn of each stalker is made once per fighter. The fight ends on the infos
+-- that the stalkers' death logic gives (the first copy to die would give them), so they are kept back until none is left.
+
+-- the copies share the section's story id
+local function is_arena_foe(section)
+    for _, mutant in ipairs(MUTANTS) do
+        if section == "bar_arena_" .. mutant then
+            return true
+        end
+    end
+    return section:find("^bar_arena_stalker_") ~= nil
+end
+
+local function spawn_object(actor, npc, p)
+    local copies = size_table(roster)
+    if copies < 2 or not is_arena_foe(p[1]) or not ui_options.get("anomaly_together/at_game/arena_scale") then
+        return OLD_spawn_object(actor, npc, p)
+    end
+    local point = patrol(p[2])
+    spawned[p[1]] = {}
+    for _ = 1, copies do
+        local se = alife_create(p[1], point:point(p[3] or 0), point:level_vertex_id(0), point:game_vertex_id(0))
+        if IsStalker(nil, se:clsid()) then
+            se:o_torso().yaw = (p[4] or 0) * math.pi / 180
+        end
+        -- the stock fight ends without the deaths of the players' allies
+        if not (IsStalker(nil, se:clsid()) and se:community() ~= ENEMY_COMMUNITY) then
+            foes[se.id] = true
+        end
+        table.insert(spawned[p[1]], se.id)
+    end
+end
+
+local function copies(section)
+    return spawned[section] or { get_story_object_id(section) }
+end
+
+local function is_ally(npc)
+    return character_community(npc) ~= ENEMY_COMMUNITY
+end
+
+-- an ally stands with the players: its stock community may be an enemy of theirs
+local function befriend_players(ally)
+    for _, player in pairs(CoopManager:Players()) do
+        ally:force_set_goodwill(FRIEND, player)
+    end
+end
+
+-- The arena stalkers' logic names who fights whom: allies against enemies (fight 4), everyone against everyone (fight 8).
+-- The stock make_enemy finds each of the two by its story id, and the registry holds one of the copies: here every copy of
+-- either meets every copy of the other. Its relation also leaves a margin of one point, which the rank and reputation of the
+-- two eat, so they stayed neutral: here the goodwill is beyond their reach, and each learns where the other is.
+local function make_enemy(actor, npc, p)
+    if not p[1]:find("^bar_arena_stalker_") then
+        return OLD_make_enemy(actor, npc, p)
+    end
+    for _, first in ipairs(copies(p[1])) do
+        local a = level.object_by_id(first)
+        for _, second in ipairs(copies(p[2])) do
+            local b = level.object_by_id(second)
+            -- the logic of a copy that comes later may find the other already dead
+            if a and b and a:alive() and b:alive() then
+                a:force_set_goodwill(HATE, b)
+                b:force_set_goodwill(HATE, a)
+                a:make_object_visible_somewhen(b)
+                b:make_object_visible_somewhen(a)
+            end
+        end
+        if a and is_ally(a) then
+            befriend_players(a)
+        end
+    end
+end
+
+local function npc_on_death_callback(victim)
+    if not foes[victim:id()] then
+        return
+    end
+    foes[victim:id()] = nil
+    if next(foes) then
+        return
+    end
+    for info in pairs(held) do
+        db.actor:give_info_portion(info)
+    end
+    held = {}
+end
+
+-- STATISTICS: an arena foe is a neutral to the stock rule, whose reputation loss it holds back while "bar_arena_fight" is set;
+-- the death of a lone stalker ends the fight before the kill is counted. A foe is counted as an enemy killed instead, which
+-- never costs reputation; an ally's death is counted the stock way.
+local function kill_stats(victim, killer)
+    local section = victim and killer and victim:section()
+    if not (section and section:find("^bar_arena_stalker_")) or is_ally(victim) then
+        return OLD_kill_stats(victim, killer)
+    end
+    for _, stat in ipairs({ "killed_stalkers", "killed_stalkers_e" }) do
+        if killer:id() == AC_ID then
+            game_statistics.increment_statistic(stat)
+        else
+            game_statistics.increment_npc_statistic(killer, stat)
+        end
+    end
+end
+
+-- ALERT: a stalker of the fight holds the point of its path and fights whoever it sees; stood there, it waits for the fighter to come and
+-- find it. Some seconds after the fight begins each learns of one fighter, picked at random: it fights from then on, and not all at once.
+
+local function alert(npc_id)
+    local npc = level.object_by_id(npc_id)
+    local players = {}
+    if npc and npc:alive() and has_alife_info("bar_arena_fight_begin") then
+        for id in pairs(fought) do
+            local player = CoopManager:Players()[id]
+            if player and player:alive() then
+                players[#players + 1] = player
+            end
+        end
+        if #players > 0 then
+            npc:make_object_visible_somewhen(players[math.random(#players)])
+        end
+    end
+    return true
+end
+
+local function alert_foes()
+    local ids = {}
+    for id in pairs(foes) do
+        ids[id] = true
+    end
+    for story, id in pairs(story_objects.object_id_by_story_id) do
+        local npc = story:find("^bar_arena_stalker_") and level.object_by_id(id)
+        if npc and not is_ally(npc) then
+            ids[id] = true
+        end
+    end
+    for id in pairs(ids) do
+        CreateTimeEvent("coop_arena_alert", id, math.random(ALERT_MIN, ALERT_MAX), alert, id)
+    end
+end
+
+-- bar_arena_triger.ltx switches on bar_arena_fight_N; the old arena's bet on bar_arena_<mutant>_choosen, and its mutant is ready once it has come out
+local function actor_on_info_callback(_, info_id)
+    if info_id:find("^bar_arena_fight_[1-8]$") then
+        build_roster()
+    elseif info_id:find("^bar_arena_%a+_choosen$") then
+        build_roster(has_alife_info("bar_arena_pseudodog_defeated"))
+    elseif info_id == "bar_arena_fight_begin" then
+        alert_foes()
+    elseif info_id == "bar_arena_monstr_ready" then
+        for id, player in pairs(CoopManager:Players()) do
+            if roster[id] and (db.zone_by_name["bar_arena_waiter"]:inside(player:position()) or db.zone_by_name["bar_arena_sr"]:inside(player:position())) then
+                fought[id] = true
+            end
+        end
+    elseif next(foes) and (info_id:find("^bar_arena_fight_%d+_stalker_%d+_die$") or info_id:find("^bar_arena_fight_%d+_done$")
+        or info_id == "bar_arena_monstr_dead" or info_id:find("^bar_arena_%a+_defeated$")) then
+        held[info_id] = true
+        db.actor:disable_info_portion(info_id)
+    end
+end
+
+local function player_left(id)
+    roster[id], fought[id], fell[id] = nil, nil, nil
+end
+
+-- PLACES: fighters stand in a row by their order in the fight; anyone else (the gallery) by their order among all the players
+
+function OnArenaPlace(data)
+    rank = data.place
+end
+
+local function spread(point, look)
+    local index = rank
+    if not index then
+        index = 0
+        for id in pairs(CoopManager:Players()) do
+            if id < db.actor:id() then
+                index = index + 1
+            end
+        end
+    end
+    if index == 0 then
+        return vector():set(point)
+    end
+    local side = vector():set(1, 0, 0)
+    if look then
+        local facing = vector():set(look):sub(point)
+        if facing:magnitude() > 0.01 then
+            side:set(-facing.z, 0, facing.x)
+        end
+    end
+    side:normalize()
+    local step = math.ceil(index / 2) * SPREAD
+    return vector():set(point):add(side:mul(index % 2 == 0 and -step or step))
+end
+
+local function heading(point, look)
+    return -vector():set(look):sub(point):getH()
+end
+
+local function place(point)
+    local out = spread(point)
+    if out:distance_to(point) < 0.01 then
+        db.actor:set_actor_position(out, true, true)
+    else
+        db.actor:set_actor_position(out)
+    end
+end
+
+-- the cutscene teleports every fighter to the same point; each gets their own place beside it
+local function teleport_actor(actor, npc, p)
+    OLD_teleport_actor(actor, npc, p)
+    if p[1] == "t_way" and rank then
+        db.actor:set_actor_position(spread(patrol(p[1]):point(0), patrol(p[2]):point(0)))
+    end
+end
+
+-- WORN: what a player has on and in the hands, and on the belt, is written down before the pack is stowed, and put back item by item
+-- as the items come back, so that nobody dresses again after the fight. The belt waits for the outfit, which gives it its places.
+
+local worn_back = {} -- id -> slot of the items that were worn before the fight and are not back in the pack yet
+local belt_back = {} -- ids of the belt items that are waiting for the outfit
+local outfit_awaited = false
+local coming_back = {} -- ids of the player's own items on their way back from the box
+local gear_back = {} -- ids of those that arrived and wait for the outfit, whose places a mod fits them into
+
+local function remember_worn()
+    local list = {}
+    for slot = 1, LAST_SLOT do
+        local item = db.actor:item_in_slot(slot)
+        if item then
+            list[#list + 1] = item:id() .. ":" .. slot
+        end
+    end
+    db.actor:iterate_belt(function(_, item) list[#list + 1] = item:id() .. ":0" end)
+    save_var(db.actor, WORN, #list > 0 and table.concat(list, ",") or nil)
+end
+
+local function wear_again(item)
+    local slot = worn_back[item:id()]
+    if not slot then
+        return
+    end
+    worn_back[item:id()] = nil
+    if slot == 0 then
+        belt_back[item:id()] = true
+        return
+    end
+    local worn = db.actor:item_in_slot(slot)
+    if not worn or worn:id() ~= item:id() then
+        db.actor:move_to_slot(item, slot)
+    end
+end
+
+-- the belt has as many places as the outfit gives, so its items go on once the outfit is worn; so do the items a mod fits into those places
+local function belt_update()
+    if not (next(belt_back) or next(gear_back)) or outfit_awaited and not db.actor:item_in_slot(OUTFIT_SLOT) then
+        return
+    end
+    for id in pairs(belt_back) do
+        local item = level.object_by_id(id)
+        if item and item:parent() and item:parent():id() == db.actor:id() then
+            belt_back[id] = nil
+            db.actor:move_to_belt(item)
+        end
+    end
+    for id in pairs(gear_back) do
+        gear_back[id] = nil
+        local item = level.object_by_id(id)
+        if item then
+            SendScriptCallback("coop_arena_gear_back", item)
+        end
+    end
+end
+
+-- GEAR: a player's own items wait in the arena box under a list kept in their own storage
+
+local function stowed()
+    local list = {}
+    for id in tostring(load_var(db.actor, GEAR) or ""):gmatch("%d+") do
+        list[tonumber(id)] = true
+    end
+    return list
+end
+
+local function save_stowed(list)
+    local ids = {}
+    for id in pairs(list) do
+        ids[#ids + 1] = tostring(id)
+    end
+    save_var(db.actor, GEAR, #ids > 0 and table.concat(ids, ",") or nil)
+end
+
+function stow_own_gear(by_stock)
+    local box = get_story_object(BOX)
+    if not box then
+        return false
+    end
+    local list = stowed()
+    -- a second stow (the gallery, then the fight) finds the pack already empty and must not overwrite the list
+    if not next(list) then
+        remember_worn()
+        SendScriptCallback("coop_arena_gear_stowed")
+    end
+    db.actor:inventory_for_each(function(item)
+        list[item:id()] = true
+        if not by_stock then db.actor:transfer_item(item, box) end
+    end)
+    save_stowed(list)
+    return true
+end
+
+function return_own_gear()
+    local list = stowed()
+    worn_back, belt_back, outfit_awaited, coming_back, gear_back = {}, {}, false, {}, {}
+    for id, slot in tostring(load_var(db.actor, WORN) or ""):gmatch("(%d+):(%d+)") do
+        worn_back[tonumber(id)] = tonumber(slot)
+        outfit_awaited = outfit_awaited or tonumber(slot) == OUTFIT_SLOT
+    end
+    save_var(db.actor, WORN, nil)
+    for _, name in ipairs({ BOX, BOX_USED }) do
+        local box = get_story_object(name)
+        if box then
+            box:iterate_inventory_box(function(_, item)
+                if list[item:id()] then
+                    box:transfer_item(item, db.actor)
+                    list[item:id()] = nil
+                    coming_back[item:id()] = true
+                end
+            end, box)
+        end
+    end
+    save_stowed(list)
+end
+
+-- whatever the fight handed out goes back into the second box
+local function stow_fight_gear()
+    local box, list = get_story_object(BOX_USED), stowed()
+    if box then
+        db.actor:inventory_for_each(function(item)
+            if not list[item:id()] then
+                db.actor:transfer_item(item, box)
+            end
+        end)
+    end
+end
+
+-- EQUIPMENT: the fight gear goes on the moment it arrives, so nobody spends the start of the fight dressing.
+-- The stock effect leaves it in the pack.
+
+local function slot_of(item)
+    if IsOutfit(item) then
+        return OUTFIT_SLOT
+    elseif IsHeadgear(item) then
+        return HELMET_SLOT
+    elseif IsWeapon(item) then
+        -- the config counts slots from 0 (the knife), the engine from 1: the knife slot is not filled here
+        local slot = ini_sys:r_float_ex(item:section(), "slot", -1)
+        return slot > 0 and slot + 1 or nil
+    else
+        -- the PDA and the detectors have their own slots, counted from 0 in the config as well
+        local class = ini_sys:r_string_ex(item:section(), "class")
+        if class == "D_PDA" or class and class:find("^DET_") then
+            local slot = ini_sys:r_float_ex(item:section(), "slot", -1)
+            return slot >= 0 and slot + 1 or nil
+        end
+    end
+end
+
+-- the pack was emptied before the gear was created, so the gear takes the empty places; replaces(held) lets a caller take a busy one
+function put_on(item, replaces)
+    local slot = slot_of(item)
+    if not slot then return end
+    local held = db.actor:item_in_slot(slot)
+    if held and not (replaces and replaces(held)) then return end
+    if held then db.actor:move_to_ruck(held) end
+    db.actor:move_to_slot(item, slot)
+end
+
+local function actor_on_item_take(item)
+    if fighting then
+        put_on(item)
+    end
+    wear_again(item)
+    if coming_back[item:id()] then
+        coming_back[item:id()] = nil
+        gear_back[item:id()] = true
+    end
+end
+
+function OnFighterEntered()
+    if not IIsHost() then return end
+    fought[CoopManager:RpcSender():id()] = true
+end
+
+-- what the fight leaves behind: the arena zone is emptied and the scaled enemies are forgotten
+function OnArenaOut()
+    if not IIsHost() then return end
+    xr_zones.purge_arena_items("bar_arena")
+    foes, held, spawned = {}, {}, {}
+end
+
+-- It is taken down whole (the foes and what they dropped, the infos, the scheme) so that it can be agreed again.
+local function end_fight()
+    for story, id in pairs(story_objects.object_id_by_story_id) do
+        if is_arena_foe(story) and alife_object(id) then alife_release_id(id) end
+    end
+    for _, list in pairs(spawned) do
+        for _, id in ipairs(list) do
+            if alife_object(id) then alife_release_id(id) end
+        end
+    end
+    xr_zones.purge_arena_items("bar_arena")
+    fought, fell, foes, held, spawned = {}, {}, {}, {}, {}
+    for _, info in ipairs(FIGHT_INFOS) do
+        db.actor:disable_info_portion(info)
+    end
+    for _, st in pairs(db.storage) do
+        local file = st.ini_filename
+        if file and file:find("bar_arena_triger", 1, true) then
+            xr_logic.switch_to_section(st.object, st.ini, "sr_idle@idle")
+        elseif file and file:find("bar_arena_comment_fight", 1, true) and st.active_section then
+            local fight = st.active_section:match("^sr_idle@sound(%d+)")
+            if fight and st.ini:section_exist("sr_idle@" .. fight) then
+                xr_logic.switch_to_section(st.object, st.ini, "sr_idle@" .. fight)
+            end
+        end
+    end
+end
+
+-- The fight is lost once every fighter who went in has been revived outside: nobody can get back in, and the gear is gone.
+function OnFighterFell()
+    if not IIsHost() then return end
+    fell[CoopManager:RpcSender():id()] = true
+    if not next(fought) then return end
+    for id in pairs(fought) do
+        if CoopManager:Players()[id] and not fell[id] then return end
+    end
+    end_fight()
+end
+
+-- EFFECTS: the machine of each fighter runs these for its own player; the host's part of them is asked for
+
+local function arena_teleport()
+    fallen = false
+    stow_own_gear(true)
+    fighting = true
+    if IIsHost() then fought[db.actor:id()] = true else OnICustomScriptAction("MPMain_Arena_STOGETHER", "OnFighterEntered", "", true, 0) end
+    OLD_arena_teleport(db.actor, nil)
+end
+
+-- the fight begins: every item of the fight gear has arrived, and the effect reaches the players near the manager as well
+local function arena_weapon_slot(actor, npc, p)
+    if fighting then
+        SendScriptCallback("coop_arena_gear_ready")
+        return OLD_weapon_slot(actor, npc, p)
+    end
+end
+
+-- Where a fighter who dies in the arena is revived: at the exit, as after a win, with their own things back (not at a campfire).
+-- Nil when the player is not fighting.
+function fallen_exit()
+    if not fighting then
+        return
+    end
+    local out, look = patrol("t_walk_2"):point(0), patrol("t_look_2"):point(0)
+    stow_fight_gear()
+    return_own_gear()
+    fighting, fallen = false, true
+    if IIsHost() then OnFighterFell() else OnICustomScriptAction("MPMain_Arena_STOGETHER", "OnFighterFell", "", true, 0) end
+    db.actor:set_actor_direction(heading(out, look))
+    local exit = spread(out, look)
+    rank = nil
+    return exit
+end
+
+local function arena_teleport_out()
+    fighting = false
+    if fallen then
+        fallen = false
+        return
+    end
+    actor_effects.disable_effects_timer(100)
+    hide_hud_all()
+    stow_fight_gear()
+    if IIsHost() then OnArenaOut() else OnICustomScriptAction("MPMain_Arena_STOGETHER", "OnArenaOut", "", true, 0) end
+    level.add_pp_effector("blink.ppe", 234, false)
+    local out, look = patrol("t_walk_2"):point(0), patrol("t_look_2"):point(0)
+    db.actor:set_actor_position(spread(out, look))
+    db.actor:set_actor_direction(heading(out, look))
+    rank = nil
+    return_own_gear()
+end
+
+-- a gallery seat and a fight share one box, so one list covers both
+local function teleport_for_totaliz()
+    if stow_own_gear() then
+        level.add_pp_effector("fade_in.ppe", 200, false)
+        place(vector():set(139.61517333984, -13.390427589417, 100.86038208008))
+    end
+    if has_alife_info("totaliz_money_has_gone") then
+        alife_create_item("wpn_binoc", db.actor)
+    end
+end
+
+local function teleport_for_totaliz_out()
+    stow_fight_gear()
+    if IIsHost() then OnArenaOut() else OnICustomScriptAction("MPMain_Arena_STOGETHER", "OnArenaOut", "", true, 0) end
+    level.add_pp_effector("fade_in.ppe", 200, false)
+    place(vector():set(150.249435424805, 0.429966986179352, 72.1354370117188))
+    return_own_gear()
+end
+
+local function reset_session()
+    roster, fought, fell, foes, held, spawned = {}, {}, {}, {}, {}, {}
+    rank, fighting, fallen = nil, false, false
+    worn_back, belt_back, outfit_awaited, coming_back, gear_back = {}, {}, false, {}, {}
+end
+
+-- MODS: two mods keep arena stalkers from fighting. Military not attacked by Duty at Rostok holds its peace at the Bar for
+-- all but the arena enemies, so an ally could pick no target; No NPC Friendly Fire deals nothing between factions at peace
+-- and makes the two friends or neutral again. Here both leave the arena's stalkers alone and work as before for the rest.
+local function arena_stalker(obj)
+    return obj ~= nil and obj:section():find("^bar_arena_stalker_") ~= nil
+end
+
+local function peace_enemy_eval(npc, enemy, flags)
+    if arena_stalker(npc) then return end
+    return OLD_peace_eval(npc, enemy, flags)
+end
+
+local function peace_before_hit(npc, shit, bone_id, flags)
+    if arena_stalker(npc) then return end
+    return OLD_peace_hit(npc, shit, bone_id, flags)
+end
+
+local function no_friendly_fire(npc, shit, bone_id, flags)
+    if arena_stalker(npc) and arena_stalker(shit.draftsman) then return end
+    return OLD_no_ff_hit(npc, shit, bone_id, flags)
+end
+
+local function replace_callback(name, old, new)
+    UnregisterScriptCallback(name, old)
+    RegisterScriptCallback(name, new)
+end
+
+function Patch()
+    if gameplay_peace_zone then
+        replace_callback("on_enemy_eval", OLD_peace_eval, peace_enemy_eval)
+        replace_callback("npc_on_before_hit", OLD_peace_hit, peace_before_hit)
+    end
+    if grok_no_npc_friendly_fire then
+        replace_callback("npc_on_before_hit", OLD_no_ff_hit, no_friendly_fire)
+    end
+
+    RegisterScriptCallback("actor_on_net_destroy", reset_session)
+    RegisterScriptCallback("actor_on_item_take", actor_on_item_take)
+    RegisterScriptCallback("actor_on_update", belt_update)
+
+    xr_effects.bar_arena_teleport = arena_teleport
+    xr_effects.bar_arena_teleport_2 = arena_teleport_out
+    xr_effects.bar_arena_weapon_slot = arena_weapon_slot
+    xr_effects.teleport_for_totaliz_out = teleport_for_totaliz_out
+    xr_effects.teleport_actor = teleport_actor
+    dialogs_mlr.teleport_for_totaliz = teleport_for_totaliz
+
+    -- HOST
+    if not IIsHost() then return end
+
+    exec_console_cmd("duplicate_story_id_crash 0") -- the scaled enemies share a story id
+    logic_audience = MPMain_Logic_STOGETHER.Audience
+    MPMain_Logic_STOGETHER.Audience = audience
+
+    dialogs_bar.arena_has_reward = arena_has_reward
+    dialogs_bar.arena_hasnt_reward = arena_hasnt_reward
+    dialogs_bar.new_arena_give_reward = new_arena_give_reward
+    dialogs_bar.arena_give_reward = arena_give_reward
+    xr_conditions.bar_actor_rank_stalker = RETURN_TRUE
+    xr_conditions.bar_actor_rank_veteran = RETURN_TRUE
+
+    xr_effects.spawn_object = spawn_object
+    xr_effects.make_enemy = make_enemy
+
+    RegisterScriptCallback("actor_on_info_callback", actor_on_info_callback)
+    RegisterScriptCallback("npc_on_death_callback", npc_on_death_callback)
+    RegisterScriptCallback("monster_on_death_callback", npc_on_death_callback)
+    RegisterScriptCallback("coop_player_left", player_left)
+    UnregisterScriptCallback("npc_on_death_callback", OLD_kill_stats)
+    RegisterScriptCallback("npc_on_death_callback", kill_stats)
+end

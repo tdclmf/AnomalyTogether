@@ -1,0 +1,51 @@
+; как устроен этот файл и как добавить своё: _readme.ltx в этой папке
+; what the host owns and shares (the boxes, the tracked cars) and the points where a peer hands the world to the host
+[zonecars_trunks]
+saved
+session
+ensure_storage
+release_online
+cleanup_destroyed
+
+[zonecars_repair]
+set_health
+
+[vehicle_service]
+owned
+nearby
+
+; the arrival search, which the host also runs for the cars of the peers
+[vehicle_travel]
+saved
+whitelist
+process
+modded_travel_enabled
+
+; the receivers and stations of the car radio, which this machine announces to the others
+[zonecars_radio]
+receivers
+sources
+
+; the door cycle, which a passenger's exit at its own seat starts
+[zonecars_doors]
+pending
+closing
+use_down
+usable
+start_visual
+
+; who the driver's logic is about
+[zonecars_engine_wear]
+current
+
+[zonecars_manual]
+current
+
+[zonecars_ignition]
+current
+
+[zonecars_handbrake]
+current
+
+[zonecars_rear_lights]
+current

@@ -1,0 +1,133 @@
+; Raid into the Dark (GRA): the world of a raid is the host's, so what it spawns, releases or decides for the squads stays off a peer.
+; section - script. line - callback = the script's function.
+
+; the shelter's radio, lamps, doors, zones and furniture are made once, by the host
+@[raid_radio]
+actor_on_first_update = actor_on_first_update
+
+@[raid_lamp_remover]
+actor_on_first_update = lamp_remover
+
+@[raid_open_doors]
+actor_on_first_update = actor_on_first_update
+
+@[raid_release_vanil_zones]
+actor_on_first_update = actor_on_first_update
+
+@[raid_shelter_objects]
+actor_on_first_update = actor_on_first_update
+
+@[raid_spawn_psi_emitter_plan]
+actor_on_first_update = actor_on_first_update
+
+@[respawn_oasis]
+actor_on_update = actor_on_update
+
+@[delete_treasure_sidorovich]
+on_game_load = on_game_load
+
+@[raid_small_treasures]
+actor_on_first_update = actor_on_first_update
+
+; the map of a dungeon is released and the dungeon's task issued by the host, and the maps that outlive their time are released there too
+@[z_raid_item_travel_dungeons]
+actor_on_first_update = actor_on_first_update
+actor_on_update = actor_on_update
+
+; the squads, mutants and anomalies of a raid level
+@[raid_simulation]
+actor_on_first_update = actor_on_first_update
+actor_on_update = actor_on_update
+squad_on_first_update = squad_on_first_update
+on_try_respawn = on_try_respawn
+on_enemy_eval = on_enemy_eval
+
+@[raid_simulation_dungeons]
+actor_on_first_update = actor_on_first_update
+actor_on_update = actor_on_update
+squad_on_first_update = squad_on_first_update
+
+@[raid_simulation_lab]
+actor_on_first_update = actor_on_first_update
+squad_on_first_update = squad_on_first_update
+
+@[raid_dospawn]
+actor_on_first_update = actor_on_first_update
+actor_on_update = actor_on_update
+
+@[raid_dospawn_dungeons]
+actor_on_first_update = actor_on_first_update
+actor_on_update = actor_on_update
+
+@[raid_anomalys]
+actor_on_update = actor_on_update
+
+; the phantoms are the host's squads; the hit on a player is judged there, as the player each squad came for
+@[raid_phantoms]
+actor_on_first_update = actor_on_first_update
+actor_on_update = actor_on_update
+monster_on_update = monster_on_update
+monster_on_before_hit = monster_on_before_hit
+on_enemy_eval = on_enemy_eval
+
+@[raid_sr_camp]
+actor_on_update = actor_on_update
+
+; the raid events: the radiation wind and the psionic storm hit each player on his own machine (rad_events_on_update, psi_events_on_update)
+@[raid_events]
+actor_on_first_update = actor_on_first_update
+actor_on_update = actor_on_update
+
+@[raid_events_functors]
+on_enemy_eval = on_enemy_eval
+npc_on_before_hit = npc_on_before_hit
+squad_on_first_update = squad_on_first_update
+squad_on_update = squad_on_update
+squad_on_npc_death = squad_on_npc_death
+
+@[raid_companions]
+actor_on_update = actor_on_update
+squad_on_first_update = squad_on_first_update
+actor_on_sleep = actor_on_sleep
+
+; the raid tasks are generated and judged by the host
+@[raid_tasks_main]
+actor_on_update = reset_tasks_update
+
+@[raid_tasks_main_sudden]
+squad_on_npc_death = squad_on_npc_death
+
+@[raid_sudden_task_find_squad_and_delivery_out]
+npc_on_use = npc_on_use
+
+@[raid_tasks_search_treasures_delivery]
+physic_object_on_use_callback = physic_object_on_use_callback
+
+@[raid_tasks_kill]
+squad_on_npc_death = squad_on_npc_death
+actor_on_update = actor_on_update
+on_enemy_eval = on_enemy_eval
+
+@[raid_tasks_guide]
+squad_on_npc_death = squad_on_npc_death
+actor_on_update = actor_on_update
+on_enemy_eval = on_enemy_eval
+
+@[raid_task_anomaly_scan]
+on_before_level_changing = on_before_level_changing
+
+; GRA Rojok Artifact System: the scan of the matrices and the memory of the artefacts' parameters are the host's; the entries travel with the items (Declare in MPMain_GRA_patches)
+@[raid_artefacts]
+actor_on_update = artifact_on_update_to_scan
+actor_on_item_take = actor_on_item_take
+actor_on_first_update = art_memorizing_parameters
+
+; GRA Stash Upgrade: the periodic reset of the stashes releases and makes server objects; clear_used_treasures, the second actor_on_update of this script, cannot be listed: a section holds one function per callback
+@[grok_stashes_on_corpses]
+actor_on_update = reset_stash_update
+
+@[tagged_patches]
+npc_on_death_callback = npc_on_death_callback
+
+@[impulse]
+npc_on_death_callback = npc_on_death_callback

@@ -1,0 +1,38 @@
+-- Fetch Shows Count counts the contents of every online player/workshop stash: the host tells the peers when a stash is added or removed.
+
+local ROOTS = { "player_created_stashes", "workshop_stashes" }
+local previous, next_tick = {}, 0
+
+function OnRegistry(rows)
+    local state = alife_storage_manager.get_state()
+    for _, row in ipairs(rows) do
+        state[row.kind] = state[row.kind] or {}
+        state[row.kind][row.id] = row.value or nil
+    end
+end
+
+local function update()
+    if time_global() < next_tick then return end
+    next_tick = time_global() + 1000
+    local state, changes = alife_storage_manager.get_state(), {}
+    for _, root in ipairs(ROOTS) do
+        local rows, before, now = state[root] or {}, previous[root] or {}, {}
+        for id, value in pairs(rows) do
+            now[id] = value
+            if before[id] ~= value then changes[#changes + 1] = { kind = root, id = id, value = value } end
+        end
+        for id in pairs(before) do
+            if rows[id] == nil then changes[#changes + 1] = { kind = root, id = id, value = false } end
+        end
+        previous[root] = now
+    end
+    if #changes > 0 then
+        OnICustomScriptAction("at_fetch_shows_count_patch", "OnRegistry", ISerialize(changes), false, 0)
+    end
+end
+
+function Patch()
+    if not z_fetch_shows_count or not IIsHost() then return end
+    RegisterScriptCallback("actor_on_update", update)
+    RegisterScriptCallback("actor_on_net_destroy", function() previous = {} end)
+end

@@ -1,0 +1,122 @@
+; ЧТО: какие части сохранения (корни m_data) принадлежат миру, а какие игроку.
+; ЗАЧЕМ: всё, чего здесь нет, личное: у каждого игрока своё, хранится в его записи. Всё, что здесь, одно на всех:
+;   его сохраняет host и присылает игроку при входе.
+; КАК:
+;   [world_roots]  "корень" — весь корень мировой; "корень.ключ" — мировой только этот ключ внутри личного корня, он
+;                  применяется у вошедшего после его личной записи. Чей корень, смотри в save_state скрипта
+;                  (m_data.<корень> = ...): о мире он или об игроке. Не уверен — не добавляй, личный безопаснее.
+;   [item_roots]   корни, где ключи — id предметов. В личную запись игрока попадают только записи о предметах, которые
+;                  сейчас у него; записи о предметах у других и в ящиках отбрасываются.
+;
+; КАК ДОБАВИТЬ ДЛЯ МОДА: этот файл не правь. Положи рядом свой файл mod_coop_world_data_<мод>.ltx, движок (DLTX) подмешает
+;   его сюда при загрузке. Секцию в нём пиши как @[секция]: так она создастся, если её здесь нет, и дополнится, если есть.
+;   ![секция] не годится: секцию, которой здесь нет, движок выбросит с предупреждением в логе. Строки мода, которого у
+;   игрока нет, ничего не делают.
+
+; m_data roots that belong to the world: the host's save and the world sync carry them. ClientState keeps every other root with its player. "root.key" makes one key of a personal root the world's.
+[world_roots]
+
+; object records
+game_object
+se_object
+
+; tasks
+task_info
+task_objects
+bounties_by_id
+hostages_by_id
+multifetch_data
+tasks_fetch_ids
+pump_station_def_csky
+jobs_guide
+defense_task_data
+tasks_rioc
+recover_mutant_data_mdata
+tasks_veh_destroy
+task_chimera_scan
+bounty_squad
+mlr
+dialog_override
+lttz_hb_next_stash_time
+lttz_hb_last_stash_time
+lttz_hb_leave_time
+
+; simulation
+smart_terrains
+sim_squad_scripted
+logic_assign
+warfare
+offline_task_squads
+companion_squads
+companion_states
+companion_anchors
+non_task_companions
+companion_assigned_items
+paid_companions
+
+; anomalies, weather and places
+dyn_anomalies
+dyn_anomalies_dbg
+artefact_respawn_levels
+campfire_states
+spawned_tents
+spawned_sleepbags
+SurgeManager
+PsiStormManager
+weather_manager
+PsyAntenna
+
+; objects and items
+trade_manager
+bribe
+RepairItemList
+items_by_npc
+items_marked_for_removal
+world_itm_num
+world_itm_on
+guaranteed_drops_data
+RF_stashes
+RF_targets
+player_created_stashes
+workshop
+treasure_manager
+m_mine_table
+new_mines
+stealth_kills
+item_remaining_uses
+item_condition
+device_condition
+
+; the run of the host's scripts: a peer's shrunk statistic rewards hold while it lasts
+coop_reward_run
+
+; shared keys inside personal roots
+game_statistics.actor_articles
+game_statistics.actor_notes
+game_statistics.actor_visited_smarts
+game_statistics.actor_anomaly_maps
+
+; game modes, settings and one-time fixes
+enable_survival_mode
+enable_azazel_mode
+enable_warfare_mode
+enable_campfire_mode
+enable_conditions_mode
+enable_timer_mode
+ironman
+diff_game
+diff_eco
+opened_routes
+trader_buy_condition_override
+stop_respawns
+duty_medic_fix
+darkscape_phys_fix
+freedom_medic_fix
+item_removal_done
+delayed_upgrades_fix
+new_game_relations
+mine_kill
+warfare_filled_start_position
+
+; m_data roots a mod keys by item id and keeps with the player who holds the item: a player's record drops the items it no longer holds
+[item_roots]

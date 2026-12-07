@@ -1,0 +1,6 @@
+; the artefacts of the world are spawned and cleaned by the host; a peer cannot create or release a server object
+@[grok_artefacts_random_spawner]
+actor_on_update = grok_artefact_spawner
+actor_on_first_update = set_delay
+@[grok_artefact_despawner]
+actor_on_first_update = clear_old_artefacts

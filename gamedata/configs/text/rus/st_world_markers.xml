@@ -1,0 +1,291 @@
+<?xml version='1.0' encoding='windows-1251'?>
+<string_table>
+    <string id="ui_mcm_menu_world_markers">
+        <text>World Markers</text>
+    </string>
+    <string id="ui_mcm_menu_anomaly_together_world_markers">
+        <text>World Markers</text>
+    </string>
+
+
+
+    <string id="st_world_markers_seconds_short">
+        <text>сек.</text>
+    </string>
+
+    <string id="st_world_markers_enabled">
+        <text>Вкл.</text>
+    </string>
+    <string id="st_world_markers_some">
+        <text>Только выбранное</text>
+    </string>
+    <string id="st_world_markers_disabled">
+        <text>Выкл.</text>
+    </string>
+
+
+
+    <string id="st_world_markers_personal_hint">
+        <text>Личная метка.</text>
+    </string>
+
+
+    <string id="st_world_markers_context_place_personal">
+        <text>Поставить личную метку</text>
+    </string>
+    <string id="st_world_markers_context_place_team">
+        <text>Поставить командную метку</text>
+    </string>
+
+    <string id="st_world_markers_context_configure">
+        <text>Настроить описание метки</text>
+    </string>
+    <string id="st_world_markers_context_remove">
+        <text>Удалить метку</text>
+    </string>
+
+    <string id="st_world_markers_editor_title">
+        <text>Описание метки</text>
+    </string>
+    <string id="st_world_markers_editor_save">
+        <text>Сохранить</text>
+    </string>
+    <string id="st_world_markers_editor_cancel">
+        <text>Отменить</text>
+    </string>
+
+
+
+    <string id="ui_mcm_world_markers_configure_in_game">
+        <text>Настроить в игре</text>
+    </string>
+    <string id="ui_mcm_world_markers_configure_in_game_desc">
+        <text>Позволяет настроить во время игры.</text>
+    </string>
+
+
+
+    <string id="ui_mcm_world_markers_general_marker_opacity">
+        <text>[Глобально] Прозрачность:</text>
+    </string>
+
+
+    <string id="ui_mcm_world_markers_general_show_pda_tasks">
+        <text>[Квесты] Отображать задания:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_task_marker_size">
+        <text>[Квесты] Размер иконки:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_task_text_size">
+        <text>[Квесты] Размер текста:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_task_show_distance">
+        <text>[Квесты] Расстояние?</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_show_task_description">
+        <text>[Квесты] Описание:</text>
+    </string>
+
+
+    <string id="ui_mcm_world_markers_general_personal_key">
+        <text>[Личные] Клавиша:</text>
+    </string>
+	<string id="ui_mcm_world_markers_general_personal_key_desc">
+        <text>Anomaly Together -> World Markers</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_personal_marker_size">
+        <text>[Личные] Размер иконки:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_personal_text_size">
+        <text>[Личные] Размер текста:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_personal_show_distance">
+        <text>[Личные] Расстояние?</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_personal_r">
+        <text>[Личные] [Цвет] R:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_personal_g">
+        <text>[Личные] [Цвет] G:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_personal_b">
+        <text>[Личные] [Цвет] B:</text>
+    </string>
+
+
+    <string id="ui_mcm_world_markers_general_temporary_key">
+        <text>[Временные] Клавиша:</text>
+    </string>
+	<string id="ui_mcm_world_markers_general_temporary_key_desc">
+        <text>Anomaly Together -> World Markers</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_temporary_lifetime">
+        <text>[Временные] Время:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_temporary_marker_size">
+        <text>[Временные] Размер иконки:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_temporary_text_size">
+        <text>[Временные] Размер текста:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_temporary_show_distance">
+        <text>[Временные] Расстояние?</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_general_temporary_show_owner">
+        <text>[Временные] Автор?</text>
+    </string>
+
+
+
+    <string id="ui_mcm_world_markers_together_team_key">
+        <text>[Командные] Клавиша:</text>
+    </string>
+	<string id="ui_mcm_world_markers_together_team_key_desc">
+        <text>Anomaly Together -> World Markers</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_marker_size">
+        <text>[Командные] Размер иконки:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_text_size">
+        <text>[Командные] Размер текста:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_show_distance">
+        <text>[Командные] Расстояние?</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_auto_color">
+        <text>[Командные] [Цвет] Автоматический?</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_r">
+        <text>[Командные] [Цвет] R:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_g">
+        <text>[Командные] [Цвет] G:</text>
+    </string>
+
+    <string id="ui_mcm_world_markers_together_team_b">
+        <text>[Командные] [Цвет] B:</text>
+    </string>
+    <string id="ui_mm_menu_world_markers">
+        <text>World Markers</text>
+    </string>
+    <string id="ui_mm_menu_anomaly_together_world_markers">
+        <text>World Markers</text>
+    </string>
+    <string id="ui_mm_world_markers_configure_in_game">
+        <text>Настроить в игре</text>
+    </string>
+    <string id="ui_mm_world_markers_configure_in_game_desc">
+        <text>Позволяет настроить во время игры.</text>
+    </string>
+    <string id="ui_mm_world_markers_general_marker_opacity">
+        <text>[Глобально] Прозрачность:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_show_pda_tasks">
+        <text>[Квесты] Отображать задания:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_task_marker_size">
+        <text>[Квесты] Размер иконки:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_task_text_size">
+        <text>[Квесты] Размер текста:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_task_show_distance">
+        <text>[Квесты] Расстояние?</text>
+    </string>
+    <string id="ui_mm_world_markers_general_show_task_description">
+        <text>[Квесты] Описание:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_key">
+        <text>[Личные] Клавиша:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_key_desc">
+        <text>Anomaly Together -> World Markers</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_marker_size">
+        <text>[Личные] Размер иконки:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_text_size">
+        <text>[Личные] Размер текста:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_show_distance">
+        <text>[Личные] Расстояние?</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_r">
+        <text>[Личные] [Цвет] R:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_g">
+        <text>[Личные] [Цвет] G:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_personal_b">
+        <text>[Личные] [Цвет] B:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_key">
+        <text>[Временные] Клавиша:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_key_desc">
+        <text>Anomaly Together -> World Markers</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_lifetime">
+        <text>[Временные] Время:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_marker_size">
+        <text>[Временные] Размер иконки:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_text_size">
+        <text>[Временные] Размер текста:</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_show_distance">
+        <text>[Временные] Расстояние?</text>
+    </string>
+    <string id="ui_mm_world_markers_general_temporary_show_owner">
+        <text>[Временные] Автор?</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_key">
+        <text>[Командные] Клавиша:</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_key_desc">
+        <text>Anomaly Together -> World Markers</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_marker_size">
+        <text>[Командные] Размер иконки:</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_text_size">
+        <text>[Командные] Размер текста:</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_show_distance">
+        <text>[Командные] Расстояние?</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_auto_color">
+        <text>[Командные] [Цвет] Автоматический?</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_r">
+        <text>[Командные] [Цвет] R:</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_g">
+        <text>[Командные] [Цвет] G:</text>
+    </string>
+    <string id="ui_mm_world_markers_together_team_b">
+        <text>[Командные] [Цвет] B:</text>
+    </string>
+</string_table>

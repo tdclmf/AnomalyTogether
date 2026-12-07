@@ -1,0 +1,109 @@
+-- Glowstick: a thrown, dropped or picked up glowstick is a world object, so the host makes and removes it for the player who asks; every machine reads the stick's charge from the host.
+
+local OLD_draw = zz_glowstick_mcm and zz_glowstick_mcm.try_draw_on_take
+local pending_draw = {} -- peer: host-created pickups whose native inventory attachment has not arrived yet
+
+-- HOST
+
+function OnThrow(data)
+    if not IIsHost() then return end
+    IRunAs(CoopManager:RpcSender(), nil, zz_glowstick_mcm.spawn_glowstick, data.id, data.throw)
+end
+
+-- the lit stick the player picked up; its charge is the host's record, which wears on every machine at its own pace
+function OnTake(data)
+    if not IIsHost() then return end
+    local record = level.object_by_id(data.id) and zz_glowstick_mcm.glowsticks[data.id]
+    if not record then return end -- another player took it first
+    local actor = CoopManager:RpcSender()
+    zz_glowstick_mcm.glowsticks[data.id] = nil
+    local item = alife_create_item(record[1], actor, { cond = record[2] })
+    alife_release_id(data.id)
+    IRpcToActor(actor, "at_glowstick_patch", "OnTaken", ISerialize({ id = item.id }))
+end
+
+function OnStateRequest(data)
+    if not IIsHost() then return end
+    local record = zz_glowstick_mcm.glowsticks[data.id]
+    if record then
+        IRpcToActor(CoopManager:RpcSender(), "at_glowstick_patch", "OnState", ISerialize({ id = data.id, section = record[1], cond = record[2] }))
+    end
+end
+
+-- PEER
+
+local function draw_taken()
+    for id in pairs(pending_draw) do
+        if db.actor:object_id(id) then
+            pending_draw[id] = nil
+            OLD_draw(id)
+        end
+    end
+end
+
+function OnTaken(data)
+    if IIsHost() then return end
+    pending_draw[data.id] = true
+    draw_taken()
+end
+
+function RequestTake(id)
+    OnICustomScriptAction("at_glowstick_patch", "OnTake", ISerialize({ id = id }), true, 0)
+    return true
+end
+
+-- the stick is lit by its own binder from the charge the host keeps
+function OnState(data)
+    zz_glowstick_mcm.glowsticks[data.id] = { data.section, data.cond }
+    local object = level.object_by_id(data.id)
+    if object and data.cond > 0.01 then
+        object:get_hanging_lamp():turn_on()
+        object:set_tip_text("inventory_item_use")
+    end
+    -- dotmarks built the mark from the record that was not here yet (no section, name or pickup kind): it builds it again
+    if ui_hud_dotmarks then ui_hud_dotmarks.destroy_marker(data.id, "glowstick record arrived") end
+end
+
+local function spawn_glowstick(id, throw)
+    OnICustomScriptAction("at_glowstick_patch", "OnThrow", ISerialize({ id = id, throw = throw }), true, 0)
+    return true
+end
+
+-- The provider's pickup makes the item, then releases the stick it read the charge from. The host does both,
+-- and the player draws the new item by hand.
+local taking = false
+
+local function alife_create_item()
+    taking = true
+    return {}
+end
+
+local function alife_release_id(id, ...)
+    if not taking then
+        return _G.alife_release_id(id, ...)
+    end
+    taking = false
+    RequestTake(id)
+end
+
+local function game_object_on_net_spawn(object)
+    if object:section() == "lights_glowstick" then
+        OnICustomScriptAction("at_glowstick_patch", "OnStateRequest", ISerialize({ id = object:id() }), true, 0)
+    end
+end
+
+function Patch()
+    if not zz_glowstick_mcm then return end
+    if IIsHost() then
+        zz_glowstick_mcm.device = function()
+            return { cam_dir = CoopManager:camera_dir(db.actor:id()) }
+        end
+        return
+    end
+    zz_glowstick_mcm.spawn_glowstick = spawn_glowstick
+    zz_glowstick_mcm.alife_create_item, zz_glowstick_mcm.alife_release_id = alife_create_item, alife_release_id
+    zz_glowstick_mcm.try_draw_on_take = NOP
+    RegisterScriptCallback("game_object_on_net_spawn", game_object_on_net_spawn)
+    RegisterScriptCallback("actor_on_item_take", draw_taken)
+    RegisterScriptCallback("actor_on_net_destroy", function() pending_draw = {} end)
+end

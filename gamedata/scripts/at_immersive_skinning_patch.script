@@ -1,0 +1,97 @@
+-- Immersive Skinning: the parts taken from a mutant disappear from its body; the host decides which, and every machine shows the same corpse.
+
+local OLD_loot = ui_mutant_loot.UIMutantLoot.Loot
+
+-- a bone entry is a name or a group of names
+local function key(bone)
+    return type(bone) == "table" and table.concat(bone, ",") or bone
+end
+
+-- everything the corpse has lost, from the table the provider keeps of what it still has
+local function lost_bones(corpse)
+    local remaining = immersive_skinning.loadBones(corpse)
+    local lost = {}
+    for section, bones in pairs(immersive_skinning.getBoneTable(immersive_skinning.getMutantType(corpse))) do
+        local left = {}
+        for _, bone in ipairs(remaining[section] or {}) do
+            left[key(bone)] = true
+        end
+        for _, bone in ipairs(bones) do
+            if not left[key(bone)] then
+                lost[#lost + 1] = bone
+            end
+        end
+    end
+    return lost
+end
+
+local function show(corpse, bones, recipient)
+    local data = ISerialize({ id = corpse:id(), bones = bones })
+    if recipient then
+        IRpcToActor(recipient, "at_immersive_skinning_patch", "OnBones", data)
+    else
+        OnICustomScriptAction("at_immersive_skinning_patch", "OnBones", data, false, 0)
+    end
+end
+
+-- HOST
+
+-- a harvest by a peer: the host picks the bones for the parts it handed over
+local function monster_on_loot_granted(corpse, _, given)
+    local bones = immersive_skinning.loadBones(corpse)
+    for section, count in pairs(given) do
+        local available = bones[section]
+        for _ = 1, math.min(count, available and #available or 0) do
+            immersive_skinning.switchBones(corpse, table.remove(available, math.random(#available)), false)
+        end
+        if available and #available == 0 then
+            bones[section] = nil
+        end
+    end
+    immersive_skinning.saveBones(corpse, next(bones) and bones or nil)
+    show(corpse, lost_bones(corpse))
+end
+
+function OnBonesRequest(data)
+    if not IIsHost() then return end
+    local corpse = level.object_by_id(data.id)
+    if not corpse then return end
+    local lost = lost_bones(corpse)
+    if #lost > 0 then
+        show(corpse, lost, CoopManager:RpcSender())
+    end
+end
+
+-- PEER
+
+function OnBones(data)
+    local corpse = not IIsHost() and level.object_by_id(data.id)
+    if corpse then
+        for _, bone in ipairs(data.bones) do
+            immersive_skinning.switchBones(corpse, bone, false)
+        end
+    end
+end
+
+local function game_object_on_net_spawn(object)
+    if IsMonster(object) and not object:alive() then
+        OnICustomScriptAction("at_immersive_skinning_patch", "OnBonesRequest", ISerialize({ id = object:id() }), true, 0)
+    end
+end
+
+function Patch()
+    if not immersive_skinning then return end
+    if IIsHost() then
+        RegisterScriptCallback("monster_on_loot_granted", monster_on_loot_granted)
+        -- the host's own harvest hides its bones in the provider's wrapper; the others are told afterwards
+        ui_mutant_loot.UIMutantLoot.Loot = function(self, ...)
+            OLD_loot(self, ...)
+            local corpse = level.object_by_id(self.id)
+            if corpse then
+                show(corpse, lost_bones(corpse))
+            end
+        end
+        return
+    end
+    RegisterScriptCallback("game_object_on_net_spawn", game_object_on_net_spawn)
+end

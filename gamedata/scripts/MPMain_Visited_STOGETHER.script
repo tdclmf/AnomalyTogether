@@ -1,0 +1,38 @@
+-- MPMain_Visited_STOGETHER: what the group has discovered on the map (visited smart terrains); stock tracks only the host player.
+
+local sent = {} -- host: smart terrains already announced
+local area_infos = {} -- host: info portions that put a primary object on the map
+
+-- HOST
+
+local function actor_on_interaction(kind, _, name)
+    if kind == "smarts" and not sent[name] then
+        sent[name] = true
+        OnICustomScriptAction("MPMain_Visited_STOGETHER", "OnVisitedSmart", ISerialize({ name = name }), false, 0)
+    end
+end
+
+-- a peer's discovery arrives as its give_info; the primary object spot is drawn here and the host shares it
+local function actor_on_info_callback(_, info_id)
+    if area_infos[info_id] then pda.fill_primary_objects() end
+end
+
+local function actor_on_net_destroy()
+    sent = {}
+end
+
+-- PEER
+
+function OnVisitedSmart(data)
+    if IIsHost() then return end
+    game_statistics.actor_visited_smarts[data.name] = true
+    if db.actor then game_fast_travel.update_settings() end
+end
+
+function Patch()
+    if not IIsHost() then return end
+    for _, area in ipairs(pda.primary_objects_tbl) do area_infos[area.target] = true end
+    RegisterScriptCallback("actor_on_interaction", actor_on_interaction)
+    RegisterScriptCallback("actor_on_info_callback", actor_on_info_callback)
+    RegisterScriptCallback("actor_on_net_destroy", actor_on_net_destroy)
+end

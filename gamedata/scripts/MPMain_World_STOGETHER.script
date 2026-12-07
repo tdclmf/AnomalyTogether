@@ -1,0 +1,305 @@
+-- MPMain_World_STOGETHER: the shared world was written for one player. Animated objects have to act for all of them, simulation has to measure distance to all of them, and several binders must not undo what the host replicated.
+
+local ANIM_EFFECTS = {
+    "bridge_down", "bridge_up", "bridge_stop", "anim_obj_forward", "anim_obj_backward", "anim_obj_stop", "anim_obj_down", "anim_obj_up",
+}
+-- every way into the dynamic news provider: its own timers and callbacks, and what other stock scripts call on it
+local NEWS_ENTRIES = {
+    "TickNews", "TickQuick", "TickSpecial", "TickTask", "TickRandom", "GossipTaskDRX",
+    "monster_on_death_callback", "npc_on_death_callback", "npc_on_get_all_from_corpse",
+    "SOSBattleOffline", "KillWounded", "FoundArtefact", "BoughtItems", "UpgradedItems", "RadioInHeli", "GossipTaskRepeatTimeout",
+}
+
+local OLD_campfire_net_spawn = bind_campfire.campfire_binder.net_spawn
+local OLD_dynamic_send_tip = dynamic_news_helper.send_tip
+local OLD_welcome = dynamic_news_manager.DynamicNewsManager.WelcomeToNetwork
+local OLD_world_tip = news_manager.send_tip
+local OLD_full_access = bind_awr.full_access
+local OLD_access = bind_awr.access
+local OLD_looped_play = sound_theme.looped_sound.play
+local OLD_news_init = dynamic_news_manager.DynamicNewsManager.__init
+local OLD_proxy_net_spawn = actor_proxy.actor_proxy.net_spawn
+local OLD_bridge_net_spawn = bind_red_forest_bridge.bridge_binder.net_spawn
+local OLD_heli_hit = bind_heli.heli_binder.on_hit
+local anim_stock = {} -- effect name -> the body the wrap replaced
+
+-- ANIMATED OBJECTS (bridges and the like): a peer asks, the host runs it and tells everyone else
+
+function OnAnimObject(data)
+    if IIsHost() then
+        local sender = CoopManager:RpcSender()
+        IRunAs(sender, nil, anim_stock[data.fn], sender, nil)
+        OnICustomScriptAction("MPMain_World_STOGETHER", "OnAnimObject", ISerialize(data), false, 0)
+    elseif data.fn:match("^bridge_") then
+        local bridge = db.bridge_by_name["red_bridge"]
+        if not bridge then return end
+        -- Info portions are the host's gameplay result; this reply only animates.
+        if data.fn == "bridge_down" then bridge:anim_forward()
+        elseif data.fn == "bridge_up" then bridge:anim_backward()
+        else bridge:anim_stop() end
+    elseif data.names then
+        for _, name in pairs(data.names) do
+            if not db.anim_obj_by_name[name] then return end
+        end
+        anim_stock[data.fn](db.actor, nil, data.names)
+    end
+end
+
+-- the drawbridge's pose lives in the host's binder: a peer's copy spawns raised and asks for the current one
+
+function RequestBridge()
+    if not IIsHost() then return end
+    local binder = db.bridge_by_name["red_bridge"]
+    if not binder then return end
+    IRpcToActor(CoopManager:RpcSender(), "MPMain_World_STOGETHER", "OnBridge", ISerialize({
+        time = binder.bridge:get_physics_object():anim_time_get(), forward = binder.bridge_anim_fwd,
+        wait = binder.bridge_idle and binder.idle_end - game.time() or nil }))
+end
+
+function OnBridge(data)
+    local binder = db.bridge_by_name["red_bridge"]
+    if not binder then return end
+    binder.anim_time = data.time
+    -- the winch was still turning on the host: this copy moves once the same wait is over
+    if data.wait then binder.bridge_idle, binder.bridge_anim_fwd, binder.idle_end = true, data.forward, game.time() + data.wait end
+end
+
+local function bridge_net_spawn(self, se_abstract)
+    local spawned = OLD_bridge_net_spawn(self, se_abstract)
+    OnICustomScriptAction("MPMain_World_STOGETHER", "RequestBridge", "", true, 0)
+    return spawned
+end
+
+-- BINDERS
+
+-- campfire state is replicated, so a peer keeps the fire the host lit instead of putting it out at spawn
+local function campfire_net_spawn(self, se_abstract)
+    local states = alife_storage_manager.get_state().campfire_states or {}
+    alife_storage_manager.get_state().campfire_states = states
+    states[self.object:id()] = true
+    return OLD_campfire_net_spawn(self, se_abstract)
+end
+
+-- a monster on a peer is only replicated; the host's script state does not exist there
+local function monster_net_spawn(self, se_abstract)
+    if not object_binder.net_spawn(self, se_abstract) then
+        return false
+    end
+    db.add_obj(self.object)
+    return true
+end
+
+-- The engine delivers death to both binders; only the host runs the squad and death schemes.
+local function death_mirror(self, victim, killer, kind)
+    local id = victim:id()
+    local st = self.st or db.storage[id]
+    if st then
+        st.death_time, st.death_by_id = game.get_game_time(), killer and killer:id()
+        if kind == "stalker" then
+            st.state_mgr = nil
+        end
+    end
+    xr_combat_ignore.fighting_with_actor_npcs[id] = nil
+    db.delete_enemy(victim)
+    for _, event in ipairs({ callback.hit, callback.death, callback.sound }) do
+        victim:set_callback(event, nil)
+    end
+    if kind == "stalker" then
+        victim:set_patrol_extrapolate_callback(nil)
+        if killer and (IsStalker(killer) or IsMonster(killer)) then
+            SendScriptCallback("npc_on_death_callback", victim, killer)
+        end
+    elseif kind == "monster" then
+        victim:set_callback(callback.patrol_path_in_point, nil)
+        if victim:clsid() ~= clsid.poltergeist_s then
+            SendScriptCallback("monster_on_death_callback", victim, killer)
+        end
+    end
+end
+
+-- Every machine applies a hit on a helicopter. A player's downing hit runs on the host as that player, or the stock pays it the NPC
+-- reward and drops no black box; the hits before it are the stock's for any attacker.
+local function heli_hit(self, power, impulse, hit_type, enemy_id)
+    local player = bind_heli.get_heli_health(self.st.heliObject, self.st) <= 0.005 and CoopManager:Players()[enemy_id]
+    if player then return IRunAsPlayer(player, OLD_heli_hit, self, power, impulse, hit_type, enemy_id) end
+    return OLD_heli_hit(self, power, impulse, hit_type, enemy_id)
+end
+
+-- the downing, its reward and its black box are the host's: a peer's copy runs the stock only while the helicopter flies
+local function heli_hit_mirror(self, power, impulse, hit_type, enemy_id)
+    if bind_heli.get_heli_health(self.st.heliObject, self.st) > 0.005 then
+        return OLD_heli_hit(self, power, impulse, hit_type, enemy_id)
+    end
+end
+
+-- NEWS: what the host's dynamic news says, everyone reads
+
+function OnWorldTip(data)
+    if IIsHost() then return end
+    return OLD_world_tip(db.actor, unpack(data.args, 1, data.count))
+end
+
+function OnDynamicNews(data)
+    if IIsHost() then return end
+    return OLD_dynamic_send_tip(unpack(data.args, 1, data.count))
+end
+
+function Patch()
+    local function usable(id)
+        return id and not CoopManager:Players()[id]
+    end
+    -- the only map spots the pda module makes are the primary objects' and the sleep places': never on a player
+    pda.level = setmetatable({
+        map_has_object_spot = function(id, spot) return usable(id) and level.map_has_object_spot(id, spot) or 1 end,
+        map_add_object_spot_ser = function(id, spot, text) if usable(id) then level.map_add_object_spot_ser(id, spot, text) end end,
+        map_add_object_spot = function(id, spot, text) if usable(id) then level.map_add_object_spot(id, spot, text) end end,
+    }, { __index = level })
+
+    -- Every player's animated objects (bridges and the like) move on the host's word.
+    for _, name in ipairs(ANIM_EFFECTS) do
+        anim_stock[name] = xr_effects[name]
+        xr_effects[name] = function(actor, npc, p)
+            if IIsHost() then
+                anim_stock[name](actor, npc, p)
+                OnICustomScriptAction("MPMain_World_STOGETHER", "OnAnimObject", ISerialize({ fn = name, names = p }), false, 0)
+            elseif name == "bridge_down" or name == "bridge_up" then
+                OnICustomScriptAction("MPMain_World_STOGETHER", "OnAnimObject", ISerialize({ fn = name }), true, 0)
+            end
+        end
+    end
+
+    -- A technician's vice opens for the mechanic its workshop names, not only for the one beside the host.
+    bind_awr.full_access = function(vice, npc)
+        return OLD_full_access(vice, npc or parse_list(itms_manager.ini_manager, "workshop_angles", vice)[1])
+    end
+
+    -- On the host a player's kill runs the whole provider chain as that player, so rank, statistics and goodwill reach them.
+    -- A companion's kill runs as the player it follows: the stock kill chain charges db.actor for it.
+    for kind, class in pairs({ monster = bind_monster.generic_object_binder, physics = bind_physic_object.generic_physics_binder,
+        stalker = xr_motivator.motivator_binder }) do
+        local death = class.death_callback
+        class.death_callback = function(self, victim, killer)
+            if not IIsHost() then
+                return death_mirror(self, victim, killer, kind)
+            end
+            local player = killer and (IsPlayer(killer:id()) and killer or CoopManager:Players()[MPMain_Sim_STOGETHER.FollowAnchorForNpc(killer:id())])
+            if player and player:id() ~= AC_ID then
+                return IRunAs(player, victim, death, self, victim, killer)
+            end
+            return death(self, victim, killer)
+        end
+    end
+
+    bind_heli.heli_binder.on_hit = IIsHost() and heli_hit or heli_hit_mirror
+
+    -- Stock code that assumes a storage row.
+    sound_theme.looped_sound.play = function(self, object_id)
+        if db.storage[object_id] and db.storage[object_id].object then
+            return OLD_looped_play(self, object_id)
+        end
+    end
+    -- The transparent suit shader belongs to the single local player.
+    trans_outfit.transparent_gg = NOP
+    -- the method is get_force_anti_aim, not burer_get_force_anti_aim.
+    xr_conditions.burer_anti_aim = function(actor, npc)
+        return npc ~= nil and IsMonster(npc) and npc:get_force_anti_aim() == true
+    end
+
+    -- These managers own world events. Shadow their lookup only: personal/addon/task tips keep their routing.
+    local shared = setmetatable({ send_tip = function(_, ...)
+        if not IIsHost() then return end
+        local host = level.object_by_id(0)
+        local result = IRunAs(host, nil, OLD_world_tip, host, ...)
+        if result == false then return result end
+        OnICustomScriptAction("MPMain_World_STOGETHER", "OnWorldTip", ISerialize({ args = { ... }, count = select("#", ...) }), false, 0)
+        return result
+    end }, { __index = news_manager })
+    surge_manager.news_manager, psi_storm_manager.news_manager = shared, shared
+    local news = dynamic_news_manager.DynamicNewsManager
+    if IIsHost() then
+        -- A trade can create the manager before its startup delay, while db.actor is the buyer.
+        -- Construct its timers and channel state as the host even inside that player's callback.
+        news.__init = function(self, ...)
+            return ISharedText(IRunAs, level.object_by_id(0), nil, OLD_news_init, self, ...)
+        end
+        -- What the provider writes in its timers and callbacks reaches every player: it keeps the string ids.
+        for _, name in ipairs(NEWS_ENTRIES) do
+            local old = news[name]
+            news[name] = function(...) return ISharedText(old, ...) end
+        end
+        -- Only this world provider publishes news; addon/personal helper calls keep their recipient.
+        dynamic_news_manager.dynamic_news_helper = setmetatable({ send_tip = function(...)
+            local result = IRunAs(level.object_by_id(0), nil, OLD_dynamic_send_tip, ...)
+            -- the provider welcomes the host locally; each peer gets its own counted welcome
+            if result ~= false and select(6, ...) ~= "welcome" then
+                OnICustomScriptAction("MPMain_World_STOGETHER", "OnDynamicNews", ISerialize({ args = { ... }, count = select("#", ...) }), false, 0)
+            end
+            return result
+        end }, { __index = dynamic_news_helper })
+        return
+    end
+
+    -- Only the welcome pump of the provider runs on a peer.
+    news.__init = function(self, ...)
+        OLD_news_init(self, ...)
+        for _, name in ipairs({ "TickQuick", "TickSpecial", "TickTask", "TickRandom", "TickCompanion" }) do
+            RemoveTimeEvent("DynamicNewsManager", name)
+        end
+        for _, name in ipairs({ "monster_on_death_callback", "npc_on_death_callback", "npc_on_get_all_from_corpse" }) do
+            UnregisterScriptCallback(name, self)
+        end
+    end
+    bind_red_forest_bridge.bridge_binder.net_spawn = bridge_net_spawn
+    news.PushToChannel = RETURN_FALSE
+    -- Direct provider calls also stay host-owned; unrelated addons retain their personal helper.
+    dynamic_news_manager.dynamic_news_helper = setmetatable({ send_tip = function(...)
+        if select(6, ...) == "welcome" then return OLD_dynamic_send_tip(...) end
+        return false
+    end }, { __index = dynamic_news_helper })
+    news.TickNews = function(self)
+        if dynamic_news_manager.enable_news == false then return true end
+        ResetTimeEvent("DynamicNewsManager", "TickNews", 5)
+        self:NewsToggle()
+        return false
+    end
+    -- A peer is welcomed once by a mark in its own saved state.
+    dynamic_news_manager.DynamicNewsManager.NewsToggle = function(self)
+        local unavailable = device():is_paused() or dynamic_news_helper.IsInvalidMap(level.name())
+        local state = alife_storage_manager.get_state()
+        if state.at_coop_welcomed or unavailable then return unavailable end
+        OLD_welcome(self)
+        state.at_coop_welcomed = true
+        return true
+    end
+    -- A vice whose technician gave no access stays closed to a peer as well.
+    bind_awr.access = function(object)
+        local idle = db.storage[object:id()] and db.storage[object:id()].ph_idle
+        if idle and idle.tips == "st_tiski_no_info" then
+            return false
+        end
+        return OLD_access(object)
+    end
+    -- The campfire state is replicated: a peer keeps the fire the host lit instead of putting it out at spawn.
+    bind_campfire.campfire_binder.net_spawn = campfire_net_spawn
+    -- A monster on a peer is only replicated; the host's script state does not exist there.
+    bind_monster.generic_object_binder.net_spawn = monster_net_spawn
+    -- NPC headlamps are the host's; a peer mirrors the replicated state.
+    sr_light.check_light = function(stalker)
+        local torch = stalker:object("device_torch")
+        if torch and torch:attachable_item_enabled() ~= torch:torch_enabled() then
+            torch:enable_attachable_item(torch:torch_enabled())
+        end
+    end
+    smart_terrain.se_smart_terrain.update = function(self) self:show() end
+    -- The actor proxy of a peer is its own actor, not the host's actor zero.
+    actor_proxy.actor_proxy.init = function(self)
+        if not self.initialized then
+            self.online, self.alife, self.actor, self.actor_id = false, alife(), nil, db.actor and db.actor:id() or 0xFFFF
+            self.initialized = true
+        end
+    end
+    actor_proxy.actor_proxy.net_spawn = function(self, object)
+        OLD_proxy_net_spawn(self, object)
+        self.actor_id = object:id()
+    end
+end

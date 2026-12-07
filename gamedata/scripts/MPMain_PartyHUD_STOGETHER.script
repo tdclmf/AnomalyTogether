@@ -1,0 +1,127 @@
+-- Party HUD: stock companion cards with player entries, names below and distance above.
+
+local PLAYER_MARK, HOST_MARK, DOWNED_MARK = [[ui\ui_at\ui_player]], [[ui\ui_at\ui_host]], [[ui\ui_at\ui_downed]]
+local GREY, AMBER, WHITE = GetARGB(255, 110, 110, 110), GetARGB(255, 255, 190, 90), GetARGB(255, 255, 255, 255)
+local OLD_init_controls = axr_companions.UICompanionList.InitControls
+local OLD_update = axr_companions.UICompanionList.Update
+local hidden_by_menu = false
+
+local function init_controls(self)
+    OLD_init_controls(self)
+    self.update_rate = 500
+    local xml = CScriptXmlInit()
+    xml:ParseFile("ui_at_party.xml")
+    for _, card in ipairs(self.companion_info) do
+        -- a layout may drop the portrait (size 0): the distance stays where it puts it and no name is drawn
+        local portrait = card.icon:GetWidth() > 0
+        if portrait then
+            card.distance:SetTextComplexMode(false)
+            card.distance:SetTextAlignment(CGameFont.alLeft)
+            card.distance:SetVTextAlignment(0)
+            card.distance:AdjustHeightToText()
+        end
+        local pos = card.icon:GetWndPos()
+        local bottom = pos.y + card.icon:GetHeight()
+        if portrait then card.distance:SetWndPos(pos) end
+        for _, key in ipairs({ "name_shadow", "name" }) do
+            card[key] = xml:InitTextWnd("at_party:" .. key, card.base)
+            card[key]:SetFont(card.distance:GetFont())
+            card[key]:AdjustHeightToText()
+            card[key]:SetWndSize(vector2():set(card.icon:GetWidth(), card[key]:GetHeight()))
+            card[key]:SetWndPos(vector2():set(pos.x + (key == "name_shadow" and 1 or 0),
+                bottom - card[key]:GetHeight() + (key == "name_shadow" and 1 or 0)))
+            card[key]:SetEllipsis(true)
+            card[key]:Show(portrait)
+        end
+    end
+end
+
+local function party_ids()
+    local ids = {}
+    for _, id in ipairs(CoopManager:roster()) do
+        if id < 65535 and id ~= db.actor:id() then ids[#ids + 1] = id end
+    end
+    local player_count = #ids
+    for _, id in ipairs(MPMain_Sim_STOGETHER.PartyNpcIds()) do ids[#ids + 1] = id end
+    return ids, player_count
+end
+
+local function update(self, force)
+    local refresh = force or self._tmr < time_global()
+    OLD_update(self, force)
+    if not refresh then return end
+
+    local ids, player_count = party_ids()
+    local shown = main_hud_shown()
+    for i, card in ipairs(self.companion_info) do
+        local id = ids[i]
+        if shown and i <= player_count then
+            local obj = level.object_by_id(id)
+            local downed = CoopManager:is_downed(id)
+            local health = obj and clamp(obj.health, 0, 1) or 0
+            local name, icon = CoopManager:name(id), CoopManager:icon(id)
+            card.icon:InitTexture(icon ~= "" and icon or [[ui\ui_noise]])
+            card.icon:SetTextureColor((health <= 0 or downed) and GREY or WHITE)
+            card.name:SetText(name)
+            card.name_shadow:SetText(name)
+            card.name:SetTextColor(downed and AMBER or health <= 0 and GREY or GetARGB(255, 230, 230, 230))
+            card.prog_health:SetProgressPos(health)
+
+            local mark = downed and DOWNED_MARK or id == 0 and HOST_MARK or PLAYER_MARK
+            card.team_role:InitTexture(mark)
+            card.team_role_shadow:InitTexture(mark)
+            card.team_role:SetTextureColor(self.clr_list[obj and obj:character_community()] or self.clr_list.def)
+            card.danger_indicator:Show(false)
+            local se = alife_object(id)
+            local pos = obj and obj:position() or se and se.position
+            card.distance:SetText(pos and string.format("%.0f m", pos:distance_to(db.actor:position())) or "")
+            card.base:Show(true)
+        elseif card.base:IsShown() then
+            local obj, se = level.object_by_id(id), alife_object(id)
+            local name = obj and obj:character_name() or se:character_name()
+            card.name:SetText(name)
+            card.name_shadow:SetText(name)
+            card.name:SetTextColor(GetARGB(255, 230, 230, 230))
+            card.icon:SetTextureColor(WHITE)
+            if not obj then card.prog_health:SetProgressPos(1) end
+        end
+    end
+end
+
+local function show()
+    axr_companions.activate_hud()
+    axr_companions.HUD:Update(true)
+end
+
+local function rebuild()
+    if not axr_companions.HUD then return end
+    axr_companions.deactivate_hud()
+    show()
+end
+
+local function hide()
+    hidden_by_menu = false
+    if axr_companions.HUD then axr_companions.deactivate_hud() end
+end
+
+local function menu_loop()
+    if not (level.present() and db.actor) then return false end
+    if main_menu.get_main_menu():IsActive() then
+        if axr_companions.HUD then hide() end
+        hidden_by_menu = true
+    elseif hidden_by_menu then
+        hidden_by_menu = false
+        show()
+    end
+    return false
+end
+
+function Patch()
+    setfenv(OLD_update, setmetatable({ list_actor_squad_by_id = party_ids }, { __index = getfenv(OLD_update) }))
+    axr_companions.UICompanionList.InitControls = init_controls
+    axr_companions.UICompanionList.Update = update
+    RegisterScriptCallback("actor_on_first_update", show)
+    RegisterScriptCallback("actor_on_net_destroy", hide)
+    RegisterScriptCallback("on_screen_resolution_changed", rebuild)
+    AddUniqueCall(menu_loop)
+end

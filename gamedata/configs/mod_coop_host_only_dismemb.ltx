@@ -1,0 +1,5 @@
+; the host cuts the corpse and spawns and releases the limbs; at_dismemb_patch shows the blood to everyone
+@[dismemb]
+npc_on_death_callback = npc_on_death_callback
+monster_on_death_callback = npc_on_death_callback
+actor_on_update = limb_release_upd

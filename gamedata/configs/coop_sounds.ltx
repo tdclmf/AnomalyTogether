@@ -1,0 +1,24 @@
+; ЧТО: 2D-звуки, которые машина игрока играет своему актору, а остальные игроки слышат в точке, где он стоит.
+; ЗАЧЕМ: 2D-звук звучит только у своего игрока. Писк детектора или реплику персонажа должны слышать и те, кто рядом.
+; КАК: в [replicated_2d] одна строка — начало пути к звуковому файлу, через / (регистр не важен), например detectors/.
+;
+; КАК ДОБАВИТЬ ДЛЯ МОДА: этот файл не правь. Положи рядом свой файл mod_coop_sounds_<мод>.ltx, движок (DLTX) подмешает
+;   его сюда при загрузке. Секцию в нём пиши как @[секция]: так она создастся, если её здесь нет, и дополнится, если есть.
+;   ![секция] не годится: секцию, которой здесь нет, движок выбросит с предупреждением в логе. Строки мода, которого у
+;   игрока нет, ничего не делают.
+
+; 2D sounds a player's machine plays for its own player that the other players hear at the same place: file path prefixes, with /
+; a mod adds its own with configs/mod_coop_sounds_<mod>.ltx under @[replicated_2d]
+[replicated_2d]
+detectors/
+characters_voice/
+
+; sounds a player's machine plays at an object that is neither a player nor a creature (a piano's notes): the others hear them from there.
+; A mod adds its own with configs/mod_coop_sounds_<mod>.ltx under @[replicated_at_object]
+[replicated_at_object]
+
+; file path prefixes (2D or at a place) of sounds that only the player they are played for hears, inside the replicated ones above too (the
+; geiger clicks of a player's own radiation): the host plays a remote player's on that player's machine and nobody gets a copy.
+; A mod adds its own with configs/mod_coop_sounds_<mod>.ltx under @[player_only]
+[player_only]
+detectors/geiger

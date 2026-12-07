@@ -1,0 +1,24 @@
+-- Close Combat Weapons Launchers: the mod keeps the spawned NPC across a tick, and an NPC unloaded in between (level change, body swap) raises a Lua error (Busy Hands).
+
+local OLD_net_spawn = close_combat_weapons_launchers and close_combat_weapons_launchers.npc_on_net_spawn
+
+local function npc_on_net_spawn(npc)
+    if not (IsStalker(npc) and npc:alive()) then return end
+    local id = npc:id()
+    local function check_launcher(obj)
+        if IsLauncher(obj) then close_combat_weapons_launchers.npc_with_launcher[id] = true end
+        return false
+    end
+    -- postponed one tick so the loadout script spawns the weapons first
+    AddUniqueCall(function()
+        local current = level.object_by_id(id)
+        if current then current:inventory_for_each(check_launcher) end
+        return true
+    end)
+end
+
+function Patch()
+    if not close_combat_weapons_launchers then return end
+    UnregisterScriptCallback("npc_on_net_spawn", OLD_net_spawn)
+    RegisterScriptCallback("npc_on_net_spawn", npc_on_net_spawn)
+end

@@ -1,0 +1,404 @@
+-- Simulation and companions: peers read the native CSE mirror; the host owns squads, orders and each companion's follow target.
+
+local modes = { combat = 1, move = 2, stealth = 2, distance = 1, loot = 1 }
+local COMPANION_RESEND_MS = 2000
+local squads, anchors = {}, {}
+local pinned = {} -- host: the squads whose follower a task or a talk decided
+local next_publish, sent_text, sent_at = 0, nil, 0 -- host: when the companions were last looked at, what was last sent and when
+local OLD_squad_unregister = sim_squad_scripted.sim_squad_scripted.on_unregister
+local OLD_current_task = sim_squad_scripted.sim_squad_scripted.get_current_task
+local OLD_follow = axr_companions.set_companion_to_follow_state
+local OLD_move = axr_companions.set_companion_squad_move_mode
+local OLD_special = axr_companions.add_special_squad
+local OLD_rescue = dialogs.rescue_hostage
+local OLD_desired_target = axr_beh.action_beh.set_desired_target
+local OLD_about_life = dynamic_news_manager.DynamicNewsManager.CompanionAboutLife
+local OLD_about_level = dynamic_news_manager.DynamicNewsManager.CompanionAboutLevel
+local OLD_about_actor = dynamic_news_manager.DynamicNewsManager.CompanionAboutActor
+
+function FollowAnchor(squad_id)
+    return anchors[squad_id]
+end
+
+-- pin: the follower is decided by a task or a talk; the setup the squad's own logic runs for the host does not take it back
+function SetFollowAnchor(actor_id, squad_id, pin)
+    if squad_id then
+        anchors[squad_id] = actor_id
+        pinned[squad_id] = pin and actor_id or nil
+    else
+        for id in pairs(axr_companions.companion_squads) do anchors[id], pinned[id] = actor_id, nil end
+    end
+end
+
+function PinnedFollower(npc_id)
+    local npc = alife_object(npc_id)
+    return npc and pinned[npc.group_id]
+end
+
+function FollowAnchorForNpc(npc_id)
+    local npc = alife_object(npc_id)
+    return npc and anchors[npc.group_id]
+end
+
+function SetFollowAnchorForNpc(npc_id, actor_id, pin)
+    local npc = alife_object(npc_id)
+    if npc then SetFollowAnchor(actor_id, npc.group_id, pin) end
+end
+
+local function collect_party_npc_ids()
+    local ids = {}
+    if IIsHost() then
+        for _, squad in pairs(axr_companions.companion_squads) do
+            -- after a level change/load axr_companions keeps `false` until the squad re-registers
+            if squad then
+                for member in squad:squad_members() do
+                    if not axr_task_manager.hostages_by_id[member.id] then ids[#ids + 1] = member.id end
+                end
+            end
+        end
+    else
+        -- an online squad's record never spawns on a peer: its row alone says who is in it
+        for _, row in pairs(squads) do
+            if row.companion then
+                for _, member_id in ipairs(row.members) do ids[#ids + 1] = member_id end
+            end
+        end
+    end
+    return ids
+end
+
+-- a peer's member has no group_id without its squad's record: find its row by membership
+function PartyRow(npc_id)
+    for _, row in pairs(squads) do
+        if row.companion then
+            for _, id in ipairs(row.members) do
+                if id == npc_id then return row end
+            end
+        end
+    end
+end
+
+function PartyNpcIds()
+    local ids = collect_party_npc_ids()
+    table.sort(ids)
+    return ids
+end
+
+-- membership needs no order
+function IsPartyNpc(npc_id)
+    for _, id in ipairs(collect_party_npc_ids()) do if id == npc_id then return true end end
+    return false
+end
+
+function SquadState(squad_id)
+    return squads[squad_id]
+end
+
+function IsPartyLeader(npc_id)
+    if IIsHost() then
+        local npc = alife_object(npc_id)
+        local squad = npc and axr_companions.companion_squads[npc.group_id]
+        return squad and squad:commander_id() == npc_id or false
+    end
+    local row = PartyRow(npc_id)
+    return row ~= nil and row.leader == npc_id
+end
+
+function PartyNpcMode(npc_id, key)
+    local row = PartyRow(npc_id)
+    local mode = row and row.modes[key] or modes[key]
+    if key == "move" and mode == 2 and row and (row.follow_anchor or 0) ~= db.actor:id() then return 1 end
+    return mode
+end
+
+function SquadRow(squad)
+    local row = { id = squad.id }
+    local leader = squad:commander_id()
+    row.companion = axr_companions.companion_squads[squad.id] ~= nil and not axr_task_manager.hostages_by_id[leader]
+    if row.companion then
+        row.follow_anchor, row.modes, row.global_modes = anchors[squad.id], {}, {}
+        -- an online squad is not in the engine's schedule: a peer's mirror never learns a member died, so the row carries the live list
+        row.leader, row.members = leader, {}
+        for member in squad:squad_members() do
+            if not axr_task_manager.hostages_by_id[member.id] then row.members[#row.members + 1] = member.id end
+        end
+        local npc = level.object_by_id(leader)
+        for key in pairs(modes) do
+            row.modes[key] = axr_companions["get_companion_" .. key .. "_mode"](npc)
+            row.global_modes[key] = axr_companions["get_companion_" .. key .. "_mode"]()
+        end
+    end
+    return row
+end
+
+-- The companions of the party go out whole. A peer rebuilds its Lua after a level change, so a row sent while it loads is lost
+-- and nothing would send it again: the table goes out when it changes and, unchanged, every COMPANION_RESEND_MS.
+local function companion_rows()
+    local rows = {}
+    for id in pairs(axr_companions.companion_squads) do
+        local squad = alife_object(id)
+        local row = squad and SquadRow(squad)
+        if row and row.companion then rows[#rows + 1] = row end
+    end
+    return rows
+end
+
+local function publish_companions()
+    if time_global() < next_publish or not level.present() then return end
+    next_publish = time_global() + 1000
+    local text = ISerialize({ rows = companion_rows() })
+    if text == sent_text and time_global() < sent_at + COMPANION_RESEND_MS then return end
+    sent_text, sent_at = text, time_global()
+    OnICustomScriptAction("MPMain_Sim_STOGETHER", "OnCompanionTable", text, false, 0)
+end
+
+function OnRequestSquadSnapshot()
+    if not IIsHost() then return end
+    IRpcToActor(CoopManager:RpcSender(), "MPMain_Sim_STOGETHER", "OnCompanionTable", ISerialize({ rows = companion_rows() }))
+end
+
+-- the peer's table is replaced as a whole: a squad that left is simply absent
+function OnCompanionTable(data)
+    if IIsHost() then return end
+    squads, anchors = {}, {}
+    for _, row in ipairs(data.rows) do
+        squads[row.id], anchors[row.id] = row, row.follow_anchor
+        for key, mode in pairs(row.global_modes) do modes[key] = mode end
+    end
+end
+
+function OnPartyOrder(row)
+    if not IIsHost() then return end
+    local actor = CoopManager:RpcSender()
+    if row.npc_id then
+        local npc = level.object_by_id(row.npc_id)
+        if not npc then return end
+        IRunAs(actor, npc, axr_companions["set_companion_squad_" .. row.key .. "_mode"], row.mode, npc)
+        if row.key == "move" then SetFollowAnchorForNpc(row.npc_id, row.mode == 2 and actor:id() or nil) end
+    else
+        IRunAs(actor, nil, axr_companions["cycle_companions_" .. row.key .. "_mode"], row.mode)
+        if row.key == "move" then SetFollowAnchor(row.mode == 2 and actor:id() or nil) end
+    end
+end
+
+-- a peer keeps only each smart's list of squads; the population, the jobs and the callbacks are the host's
+local listed_in = {}
+
+local function assign_squad_to_smart(board, squad, smart_id)
+    if smart_id and not board.smarts[smart_id] then
+        board.tmp_assigned_squad[smart_id] = board.tmp_assigned_squad[smart_id] or {}
+        table.insert(board.tmp_assigned_squad[smart_id], squad)
+        return
+    end
+    local old = listed_in[squad.id] and board.smarts[listed_in[squad.id]]
+    if old then old.squads[squad.id] = nil end
+    listed_in[squad.id] = smart_id
+    squad.smart_id = smart_id
+    local new = smart_id and board.smarts[smart_id]
+    if new then new.squads[squad.id] = true end
+end
+
+local function alife_ready()
+    OnICustomScriptAction("MPMain_Sim_STOGETHER", "OnRequestSquadSnapshot", "", true, 0)
+end
+
+-- Dynamic news is a host channel. Only its companion phrases need a personal
+-- addressee; AI, dialogue and gameplay callbacks keep their own actor context.
+local function companion_listener(npc)
+    if not npc or not npc:alive() or npc:best_enemy() then return end
+    local eligible = {}
+    local anchor = FollowAnchorForNpc(npc:id())
+    for id, player in pairs(CoopManager:Players()) do
+        if player:alive() and not CoopManager:is_downed(id) and not player:is_talking()
+            and npc:relation(player) < game_object.enemy
+            and game_graph():vertex(npc:game_vertex_id()):level_id() == game_graph():vertex(player:game_vertex_id()):level_id()
+            and npc:position():distance_to(player:position()) < 15 then
+            if id == anchor then return player end
+            eligible[#eligible + 1] = player
+        end
+    end
+    return #eligible > 0 and eligible[math.random(#eligible)] or nil
+end
+
+local function companion_tick(self)
+    if not dynamic_news_manager.enable_news or not ui_options.get("alife/dynamic_news/companions_news") then return true end
+    local cycle = ui_options.get("alife/dynamic_news/cycle_of_companions_news")
+    ResetTimeEvent("DynamicNewsManager", "TickCompanion", math.random(cycle + 1, cycle * 2 + 1))
+    if self:NewsToggle() or not item_device.is_pda_charged(true) then return false end
+    local sender = self:PickNewCompanion()
+    local is_new = sender ~= false and sender ~= nil
+    sender = sender or self:PickCompanion()
+    local listener = companion_listener(sender)
+    if not listener then return false end
+    local about = is_new and OLD_about_actor or math.random(3) == 2 and OLD_about_level or OLD_about_life
+    -- the line is queued composed and relayed to every player: it keeps the string ids, also when the listener is the host
+    ISharedText(IRunAs, listener, nil, about, self, sender)
+    return false
+end
+
+-- stock tells only db.actor and the literal id 0; a 'relationship' line (the Gatekeeper's) is a condlist that depends on the actor's faction:
+-- each player gets what it says for their own faction
+local GOODWILL = { enemy = -1000, friend = 1000, neutral = 0 }
+
+local function set_squad_relation(self, relation)
+    if is_squad_monster[self.player_id] then return end
+    for id, player in pairs(CoopManager:Players()) do
+        local rel = relation or self.relationship_condlist
+            and IRunAs(player, nil, xr_logic.pick_section_from_condlist, player, self, self.relationship_condlist) or self.relationship
+        local goodwill = GOODWILL[rel]
+        if goodwill then
+            for k in self:squad_members() do
+                local npc = db.storage[k.id] and db.storage[k.id].object
+                if npc then npc:force_set_goodwill(goodwill, player)
+                elseif k.object then k.object:force_set_goodwill(goodwill, id) end
+            end
+        end
+    end
+end
+
+-- Lua is rebuilt on a level change: without this every companion goes back to following the host
+local function save_anchors(data)
+    data.companion_anchors = { anchors = anchors, pinned = pinned }
+end
+
+local function load_anchors(data)
+    local saved = data.companion_anchors
+    anchors, pinned = saved and saved.anchors or {}, saved and saved.pinned or {}
+end
+
+local function relations_for_joined()
+    for id in pairs(SIMBOARD.squads) do -- the board maps a squad's id to true
+        local squad = alife_object(id)
+        if squad and (squad.relationship_condlist or squad.relationship) then squad:set_squad_relation() end
+    end
+end
+
+function Patch()
+    local news = dynamic_news_manager.DynamicNewsManager
+    if IIsHost() then
+        sim_squad_scripted.sim_squad_scripted.set_squad_relation = set_squad_relation
+        news.TickCompanion = companion_tick
+        RegisterScriptCallback("coop_player_joined", relations_for_joined)
+        RegisterScriptCallback("actor_on_update", publish_companions)
+        RegisterScriptCallback("save_state", save_anchors)
+        RegisterScriptCallback("load_state", load_anchors)
+        RegisterScriptCallback("coop_player_left", function(left)
+            for id, actor_id in pairs(anchors) do if actor_id == left then SetFollowAnchor(nil, id) end end
+        end)
+        sim_squad_scripted.sim_squad_scripted.on_unregister = function(self, ...)
+            anchors[self.id], pinned[self.id] = nil, nil
+            return OLD_squad_unregister(self, ...)
+        end
+
+        -- Follow targets belong to the speaker of a recruitment/order, not always the host.
+        sim_squad_scripted.sim_squad_scripted.get_current_task = function(self, ...)
+            -- Supply the actual follow destination when native ALife requests the movement task.
+            if self.assigned_target_id == 0 and axr_companions.companion_squads[self.id] then
+                local anchor = FollowAnchor(self.id)
+                local player = anchor and CoopManager:Players()[anchor]
+                if player and player:alive() then
+                    if anchor ~= 0 then return CALifeSmartTerrainTask(player:game_vertex_id(), player:level_vertex_id()) end
+                elseif anchor then SetFollowAnchor(nil, self.id) end
+            elseif self.assigned_target_id == 0 then
+                local nearest = CoopManager:nearest_player_obj(self.position)
+                if nearest and nearest:id() ~= 0 then return CALifeSmartTerrainTask(nearest:game_vertex_id(), nearest:level_vertex_id()) end
+            end
+            return OLD_current_task(self, ...)
+        end
+        axr_companions.set_companion_to_follow_state = function(npc)
+            OLD_follow(npc)
+            local group = alife_object(npc:id()).group_id
+            if pinned[group] and MPMain_STOGETHER.run_as_depth == 0 then return end
+            -- the order given again as the follower stays the follower's
+            SetFollowAnchorForNpc(npc:id(), db.actor:id(), pinned[group] ~= nil)
+        end
+        -- A rescued hostage or an escorted quest squad follows the player who took it, not the host.
+        axr_companions.add_special_squad = function(squad, ...)
+            local result = OLD_special(squad, ...)
+            if squad and not pinned[squad.id] then SetFollowAnchor(db.actor:id(), squad.id) end
+            return result
+        end
+        dialogs.rescue_hostage = function(a, b)
+            local npc = dialogs.who_is_npc(a, b)
+            OLD_rescue(a, b)
+            SetFollowAnchorForNpc(npc:id(), db.actor:id())
+        end
+        -- a recruit takes the current orders itself; the stock call gives them again to every companion of every player,
+        -- which hands them all to the recruiter or, under a wait order, takes their followers away
+        axr_companions.add_to_actor_squad = function(npc)
+            local id = npc:id()
+            axr_companions.non_task_companions[id] = true
+            se_save_var(id, npc:name(), "companion", true)
+            npc:inactualize_patrol_path()
+            axr_companions.setup_companion_logic(npc, db.storage[id], false)
+            for key in pairs(modes) do
+                axr_companions["set_companion_squad_" .. key .. "_mode"](axr_companions._current_states[key], npc)
+            end
+        end
+        axr_companions.set_companion_squad_move_mode = function(mode, npc, squad)
+            OLD_move(mode, npc, squad)
+            if mode == 1 then SetFollowAnchor(nil, squad and squad.id or alife_object(npc:id()).group_id) end
+        end
+        axr_beh.action_beh.set_desired_target = function(self, ...)
+            local anchor = FollowAnchorForNpc(self.object:id())
+            local player = anchor and CoopManager:Players()[anchor]
+            local group = alife_object(self.object:id()).group_id
+            if not anchor and not axr_companions.companion_squads[group] then
+                player = CoopManager:nearest_player_obj(self.object:position())
+                anchor = player and player:id()
+            end
+            if not player or not player:alive() then
+                if anchor then SetFollowAnchorForNpc(self.object:id(), nil) end
+                return OLD_desired_target(self, ...)
+            end
+            return IRunAs(player, self.object, OLD_desired_target, self, ...)
+        end
+    else
+        news.TickCompanion = RETURN_TRUE
+        sim_squad_scripted.sim_squad_scripted.init_squad_on_load = function(self)
+            sim_board.get_sim_board():assign_squad_to_smart(self, self.smart_id)
+        end
+        sim_squad_scripted.sim_squad_scripted.UPDATE_Read = function(self, packet)
+            cse_alife_online_offline_group.UPDATE_Read(self, packet)
+            local registered = warfare.registered_squads[self:get_squad_community()]
+            if registered then registered[self.id] = self.registered_with_warfare or nil end
+        end
+        -- a squad's record comes before its members join it, and stock refresh takes the engine's 65535 for a commander
+        sim_squad_scripted.sim_squad_scripted.update = function(self)
+            if self:npc_count() == 0 then return self:hide() end
+            self:refresh()
+        end
+        -- the host hides a removed squad in remove_squad, which a peer does not run
+        sim_squad_scripted.sim_squad_scripted.on_unregister = function(self, ...)
+            self:hide()
+            return OLD_squad_unregister(self, ...)
+        end
+        sim_board.simulation_board.assign_squad_to_smart = assign_squad_to_smart
+        axr_companions.list_actor_squad_by_id = PartyNpcIds
+        for key in pairs(modes) do
+            axr_companions["get_companion_" .. key .. "_mode"] = function(npc)
+                return npc and PartyNpcMode(npc:id(), key) or modes[key]
+            end
+            axr_companions["set_companion_squad_" .. key .. "_mode"] = function(mode, npc, squad)
+                local id = npc and npc:id() or squad and squad:commander_id()
+                if not id then return end
+                local row = PartyRow(id)
+                if row then
+                    row.modes[key] = mode
+                    if key == "move" then row.follow_anchor = mode == 2 and db.actor:id() or nil end
+                end
+                OnICustomScriptAction("MPMain_Sim_STOGETHER", "OnPartyOrder", ISerialize({ key = key, mode = mode, npc_id = id }), true, 0)
+            end
+            axr_companions["cycle_companions_" .. key .. "_mode"] = function(mode)
+                modes[key] = mode or 3 - modes[key]
+                OnICustomScriptAction("MPMain_Sim_STOGETHER", "OnPartyOrder", ISerialize({ key = key, mode = modes[key] }), true, 0)
+            end
+        end
+        axr_companions.get_nearby_companion = function()
+            local target = level.get_target_obj()
+            if target and IsPartyNpc(target:id()) and distance_between(db.actor, target) <= axr_companions.max_trade_distance then return target end
+            return #PartyNpcIds() > 0
+        end
+        RegisterScriptCallback("coop_alife_ready", alife_ready)
+    end
+end

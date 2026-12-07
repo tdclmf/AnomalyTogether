@@ -1,0 +1,105 @@
+-- MPMain_Weather_STOGETHER: only the host selects weather; peers render native state and own the resulting local effects.
+
+local QUEUE_FIELDS = { "cycle", "preset", "weather_file", "curr_weather", "next_weather", "levelWeather", "brightness",
+    "last_hour", "next_hour", "transition_period", "pre_blowout_period", "forced_weather_change_on_time_change" }
+local next_tick = 0
+local OLD_launch_meteorites = level_weathers.WeatherManager.launch_meteorites
+local OLD_stop_meteorites = level_weathers.WeatherManager.stop_meteorites
+local OLD_lightning = level_weathers.WeatherManager.lightning
+local OLD_distant_storm = level_weathers.WeatherManager.distant_storm
+local OLD_update_ambient = sound_ambient.update_ambient
+local ambient_stale = false -- a new actor has not yet read the ambient channels again
+local meteorites = false
+
+local function apply_meteorites()
+    local manager = level_weathers.get_weather_manager()
+    if meteorites and not manager.meteorites_particle then OLD_launch_meteorites(manager)
+    elseif not meteorites and manager.meteorites_particle then OLD_stop_meteorites(manager) end
+end
+
+local function actor_on_update()
+    if time_global() < next_tick then return end
+    next_tick = time_global() + 1000
+    local manager = level_weathers.get_weather_manager()
+    if not IIsHost() and manager.meteorites_particle then
+        local pos = db.actor:position()
+        manager.meteorites_particle:move_to(vector():set(pos.x, pos.y + 500, pos.z), VEC_Z)
+    end
+end
+
+-- A reload starts the module afresh; a respawn does not. A failed reset (no ambient in an emission's weather) empties the channels,
+-- leaves their count behind and ends the update, which only a new actor starts again: it would index a channel that is not there.
+local function update_ambient()
+    if ambient_stale then
+        ambient_stale = false
+        if not sound_ambient.reset_settings(level.name(), level_weathers.get_weather_manager():get_curr_ambient()) then return true end
+    end
+    return OLD_update_ambient()
+end
+
+local function actor_on_net_destroy()
+    ambient_stale = true
+    local manager = level_weathers.get_weather_manager()
+    if not IIsHost() and manager.meteorites_particle then OLD_stop_meteorites(manager) end
+end
+
+function Patch()
+    local class = level_weathers.WeatherManager
+    sound_ambient.update_ambient = update_ambient
+    if IIsHost() then
+        for _, name in ipairs({ "select_weather", "set_brightness_boosts", "launch_meteorites" }) do
+            local original = class[name]
+            class[name] = function(self, ...)
+                local result = original(self, ...)
+                weather.publish()
+                return result
+            end
+        end
+        -- the stock stops its meteorites every second they are not due
+        class.stop_meteorites = function(self)
+            local burning = self.meteorites_particle ~= nil
+            OLD_stop_meteorites(self)
+            if burning then weather.publish() end
+        end
+        class.lightning = function(self, ...)
+            local first = self.thunder_index
+            local result = OLD_lightning(self, ...)
+            for index = first, self.thunder_index - 1 do
+                local thunder = self.thunders[index]
+                if thunder then thunder.coop_id = weather.distant_lightning(thunder.effect:name(), thunder.particle_pos) end
+            end
+            return result
+        end
+        class.distant_storm = function(self, ...)
+            local result = OLD_distant_storm(self, ...)
+            for _, thunder in pairs(self.thunders) do
+                if thunder.coop_id and thunder.hit and thunder.sound and not thunder.coop_thunder then
+                    thunder.coop_thunder = true
+                    weather.distant_thunder(thunder.coop_id, thunder.sound:name(), thunder.sound_pos)
+                end
+            end
+            return result
+        end
+    else
+        RegisterScriptCallback("actor_on_first_update", apply_meteorites)
+    end
+    RegisterScriptCallback("actor_on_update", actor_on_update)
+    RegisterScriptCallback("actor_on_net_destroy", actor_on_net_destroy)
+end
+
+-- ENGINE
+
+function PackState()
+    local manager = level_weathers.get_weather_manager()
+    local slots = { n = #QUEUE_FIELDS + 1 }
+    for i, key in ipairs(QUEUE_FIELDS) do slots[i] = manager[key] end
+    slots[slots.n] = manager.meteorites_particle ~= nil
+    return slots
+end
+
+function ApplyLuaState(slots)
+    local manager = level_weathers.get_weather_manager()
+    for i, key in ipairs(QUEUE_FIELDS) do manager[key] = slots[i] end
+    meteorites = slots[slots.n]
+    if db.actor then apply_meteorites() end
+end

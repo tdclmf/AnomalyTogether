@@ -1,0 +1,153 @@
+-- Stash Optimizer (very vibecoded btw)
+
+local function is_stash_bag(bag)
+    return (bag.ID == "npc_bag" or bag.ID == "actor_bag") and bag.owner.mode == "loot" and bag.owner.npc_is_box
+end
+
+local function finish_scroll_batch(bag)
+    local pending = bag.stash_scroll_batch
+    bag.stash_scroll_batch = nil
+    if pending then bag:Scroll_Reinit(true) end
+end
+
+local function batch_scroll(fn, inventory, first, second)
+    local start_first = first.stash_scroll_batch == nil
+    local start_second = second.stash_scroll_batch == nil
+    if start_first then first.stash_scroll_batch = false end
+    if start_second then second.stash_scroll_batch = false end
+    local result = fn(inventory)
+    if start_first then finish_scroll_batch(first) end
+    if start_second then finish_scroll_batch(second) end
+    return result
+end
+
+function on_game_start()
+    -- Standalone scripts are loaded before other mods run their startup patches.
+    local container = utils_ui.UICellContainer
+    local inventory = ui_inventory.UIInventory
+    local OLD_scroll_reinit = container.Scroll_Reinit
+    local OLD_on_scroll = container.On_Scroll
+    local OLD_container_update = container.Update
+    local OLD_grow = container.Grow
+    local OLD_loot_refresh = inventory.LMode_RefreshInventories
+    local OLD_trade_refresh = inventory.TMode_RefreshInventories
+    local OLD_loot_init = inventory.LMode_Init
+
+    function container:Scroll_Reinit(keep_pos)
+        if self.stash_scroll_batch ~= nil and not self.ignore_scroll then
+            self.stash_scroll_batch = not not keep_pos
+            if keep_pos then return end
+        end
+        return OLD_scroll_reinit(self, keep_pos)
+    end
+
+    function container:On_Scroll(...)
+        if self.stash_scroll_batch then
+            self.stash_scroll_batch = false
+            OLD_scroll_reinit(self, true)
+        end
+        return OLD_on_scroll(self, ...)
+    end
+
+    function container:Update(...)
+        if self.stash_scroll_batch ~= nil or not (self.sorter or is_stash_bag(self)) then
+            return OLD_container_update(self, ...)
+        end
+
+        self.stash_scroll_batch = false
+        local hovered = OLD_container_update(self, ...)
+        finish_scroll_batch(self)
+        return hovered
+    end
+
+    function container:Grow()
+        if not is_stash_bag(self) then return OLD_grow(self) end
+        for _ = 1, 4 do OLD_grow(self) end
+    end
+
+    function inventory:LMode_RefreshInventories()
+        if not self.npc_is_box then return OLD_loot_refresh(self) end
+
+        return batch_scroll(OLD_loot_refresh, self, self.CC.actor_bag, self.CC.npc_bag)
+    end
+
+    function inventory:TMode_RefreshInventories()
+        return batch_scroll(OLD_trade_refresh, self, self.CC.actor_trade_bag, self.CC.npc_trade_bag)
+    end
+
+    if zzz_rax_sortingplus_mcm then
+        local OLD_sort_junk_trade = inventory.SortJunkTrade
+        function inventory:SortJunkTrade()
+            return batch_scroll(OLD_sort_junk_trade, self, self.CC.actor_trade_bag, self.CC.actor_trade)
+        end
+    end
+
+    function container:IsFreeRoom(row, col, width, height)
+        local last_row, last_col = row + (height - 1), col + (width - 1)
+        if row > last_row or col > last_col then return true end
+
+        local grid = self.grid
+        local first_row = grid[row]
+        if not first_row or first_row[col] == false then return false end
+
+        for x = col + 1, last_col do
+            if first_row[x] == false then return false end
+        end
+        for y = row + 1, last_row do
+            local cells = grid[y]
+            if not cells then return false end
+            for x = col, last_col do
+                if cells[x] == false then return false end
+            end
+        end
+        return true
+    end
+
+    local set_cull_margin = rawget(_G, "SetUIChildDrawCullMargin")
+    if set_cull_margin then
+        function inventory:LMode_Init(object, ...)
+            local bag = self.CC.npc_bag
+            local margin = object and IsInvbox(object) and 2 * (bag.grid_size + bag.grid_line) or -1
+            set_cull_margin(bag.st, margin)
+            return OLD_loot_init(self, object, ...)
+        end
+    end
+
+    local sort_info = utils_ui.sort_info
+    local env = getfenv(sort_info)
+    if env == utils_ui then return end -- stock already caches its dimensions
+
+    local geometry = {}
+    local overrides = {}
+    local get_cell_size = rawget(env, "get_cell_size")
+    if get_cell_size then
+        function overrides.get_cell_size(section)
+            local size = geometry[section]
+            if not size then
+                size = { get_cell_size(section) }
+                geometry[section] = size
+            end
+            return size[1], size[2]
+        end
+    else
+        local xml = env.utils_xml
+        overrides.utils_xml = setmetatable({}, { __index = xml })
+        function overrides.utils_xml.get_item_axis(section, grid_size, unpacked)
+            if grid_size ~= 1 or unpacked ~= nil then return xml.get_item_axis(section, grid_size, unpacked) end
+            local axis = geometry[section]
+            if not axis then
+                axis = xml.get_item_axis(section, grid_size)
+                geometry[section] = axis
+            end
+            return axis
+        end
+    end
+
+    local function clear_geometry()
+        geometry = {}
+    end
+
+    setfenv(sort_info, setmetatable(overrides, { __index = env, __newindex = env }))
+    RegisterScriptCallback("on_option_change", clear_geometry)
+    RegisterScriptCallback("actor_on_net_destroy", clear_geometry)
+end

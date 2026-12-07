@@ -1,0 +1,60 @@
+; ЧТО: какие функции считаются наградой за задание.
+; ЗАЧЕМ: награду делят по настройкам кооператива (только сдавшему, всем поровну, или деньги пополам). Личные сделки
+;   (продажа найденного, ставки на арене, награда за голову) не делятся.
+; КАК: по умолчанию награда — любая функция скрипта dialogs*.script со словом reward или revard в имени.
+;   [not_rewards] — имена функций, которые наградой не считаются, хотя слово в имени есть (в любом скрипте).
+;   Секция с именем любого скрипта — его функции, которые награда, хотя по имени этого не видно. Строка — имя функции.
+;
+; КАК ДОБАВИТЬ ДЛЯ МОДА: этот файл не правь. Положи рядом свой файл mod_coop_rewards_<мод>.ltx, движок (DLTX) подмешает
+;   его сюда при загрузке. Секцию в нём пиши как @[секция]: так она создастся, если её здесь нет, и дополнится, если есть.
+;   ![секция] не годится: секцию, которой здесь нет, движок выбросит с предупреждением в логе. Строки мода, которого у
+;   игрока нет, ничего не делают.
+
+; Quest rewards a dialog pays: what these functions hand out follows the co-op reward options.
+; Any function of a dialogs* script with reward or revard in its name is one, unless it is named here:
+; sales of found items, arena prizes and bounties stay personal.
+[not_rewards]
+arena_give_reward
+new_arena_give_reward
+trade_important_documents_reward
+
+; Rewards whose name does not say so. A section is a script, a line is a function name.
+
+[dialogs_zaton]
+zat_b29_linker_get_adv_task_af
+zat_b12_actor_transfer_documents
+zat_b14_bar_transfer_money
+zat_b40_transfer_notebook
+zat_b40_transfer_merc_pda_1
+zat_b40_transfer_merc_pda_2
+zat_b5_stalker_transfer_money
+
+[dialogs_jupiter]
+jupiter_a9_freedom_leader_jupiter_delivery
+jupiter_a9_freedom_leader_jupiter_evacuation
+jupiter_a9_freedom_leader_jupiter_losses
+jupiter_a9_freedom_leader_jupiter_meeting
+jupiter_a9_dolg_leader_jupiter_delivery
+jupiter_a9_dolg_leader_jupiter_evacuation
+jupiter_a9_dolg_leader_jupiter_losses
+jupiter_a9_dolg_leader_jupiter_meeting
+jup_a10_vano_give_money
+jup_a12_transfer_5000_money_to_actor
+
+[dialogs_mlr]
+take_money_from_army_blackbox
+take_money_from_haron_blackbox
+take_money_from_owl_blackbox
+take_money_from_lidership_blackbox
+give_money_5000
+give_money_7500
+give_money_10000
+give_money_15000
+give_money_20000
+
+[dialogs_agr_u]
+give_af_blood_af_iam
+
+[tasks_defense]
+barrier_defense_monolith_complete
+barrier_defense_zombie_complete

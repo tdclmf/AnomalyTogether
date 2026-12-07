@@ -1,0 +1,158 @@
+-- Stealth Overhaul: the light gem lives in the multiplayer HUD static "mp_warm_up", which already exists in co-op, so it never builds its gem; it gets its own window.
+-- The mod keeps "shot unseen", "just fired" and the outfit camouflage once for the whole game, so one player's shot exposed every player; here they are per player.
+
+local MCM_READ_MS = 1000 -- how often the gem option is read; the gem follows a change within a second
+local SHOT_MS = light_gem_mcm and 160 or 200
+local OUTFIT_SLOT = 7
+local root, gem, next_read, gem_on, tint
+local marked_by = {} -- [npc id][player id] = true: the player hit this npc or its squad without being seen
+local fired_until = {} -- [player id] = time_global() until which the player's shot still makes them visible
+local worn_by = {} -- [player id] = { outfit id, camo, jacket }: what the mod would read from the outfit
+local moving = 0 -- movement state of the player the npc is looking at, read by the mod's IsMoveState
+local camp_luminosity = 0
+local OLD_visible = visual_memory_manager and visual_memory_manager.get_visible_value
+
+local function actor_on_update()
+    if not root then
+        root = CUIScriptWnd()
+        local xml = CScriptXmlInit()
+        xml:ParseFile("ui_light_gem.xml")
+        gem = xml:InitStatic("gem", root)
+        get_hud():AddDialogToRender(root)
+        next_read, gem_on, tint = 0, nil, nil
+    end
+    if time_global() >= next_read then
+        next_read = time_global() + MCM_READ_MS
+        local on = stealth_mcm.get_config("icon") or light_gem_mcm.GEM_ON
+        if on ~= gem_on then
+            gem_on = on
+            gem:Show(on)
+        end
+    end
+
+    local luminosity = visual_memory_manager.icon_lum()
+    local torch, flashlight = db.actor:item_in_slot(10), db.actor:item_in_slot(9)
+    if torch and torch:torch_enabled() or flashlight and flashlight:section() == "device_flashlight" and db.actor:active_detector() then
+        luminosity = luminosity + light_gem_mcm.FLASHLIGHT_PENALTY
+    end
+    local value = light_gem_mcm.TINT_MAX - clamp(light_gem_mcm.TINT_MAX * light_gem_mcm.LUM_MULT * luminosity, 0, light_gem_mcm.TINT_MAX)
+    value = math.floor(value)
+    if value ~= tint then
+        tint = value
+        gem:SetTextureColor(GetARGB(255, 255 - value, 255 - value, 255 - value))
+    end
+end
+
+local function hide()
+    if root then
+        get_hud():RemoveDialogToRender(root)
+        root = nil
+    end
+end
+
+-- HOST
+
+local function mark(npc_id, player_id)
+    marked_by[npc_id] = marked_by[npc_id] or {}
+    marked_by[npc_id][player_id] = true
+end
+
+-- runs as the shooter (MPMain_Combat), so the mod's check against db.actor holds for any player
+local function npc_on_before_hit(npc, shot)
+    local player_id = shot.draftsman:id()
+    if not IsPlayer(player_id) then return end
+    mark(npc:id(), player_id)
+    local squad = get_object_squad(npc)
+    if not squad then return end
+    for member in squad:squad_members() do mark(member.id, player_id) end
+end
+
+-- the host's own shots come as actor_on_weapon_fired, a peer's as coop_actor_on_weapon_fired
+local function weapon_fired(player, weapon)
+    if not IsWeapon(weapon) or IsMelee(weapon) or weapon:weapon_is_silencer() then return end
+    fired_until[player:id()] = time_global() + SHOT_MS
+end
+
+-- the mod reads the outfit only when it changes, on this machine; here it is read from the outfit the player wears
+local function outfit_of(player)
+    local outfit = player:item_in_slot(OUTFIT_SLOT)
+    local id = player:id()
+    local worn = worn_by[id]
+    if worn and worn.outfit == (outfit and outfit:id()) then return worn end
+    local section = outfit and outfit:section()
+    local kind = section and ini_sys:r_string_ex(section, "kind")
+    worn = {
+        outfit = outfit and outfit:id(),
+        camo = section and ini_sys:line_exist(section, "npc_blindness_koeff") and ini_sys:r_float(section, "npc_blindness_koeff") or 0,
+        jacket = kind and visual_memory_manager.jacket_t[kind] or 1,
+    }
+    worn_by[id] = worn
+    return worn
+end
+
+-- the mod's db.actor reads (weight, torch) are playerized to the player nearest who (playerizer_stealth_overhaul.ltx); crouch comes from IsMoveState, which reads this machine's actor
+local function get_visible_value(npc, who, time_delta, time_quant, luminocity, velocity_factor, velocity, distance, object_distance, always_visible_distance)
+    -- Actor-owned vision has no NPC observer; the native baseline reads none of the previous target's stealth modifiers.
+    if not (npc and who) then
+        return time_delta / time_quant * luminocity * (1 + velocity_factor * velocity)
+            * (distance - object_distance) / (distance - always_visible_distance)
+    end
+    local npc_id, who_id = npc:id(), who:id()
+    local player = IsPlayer(who_id) and who or CoopManager:nearest_player_obj(who:position())
+    local worn = outfit_of(player)
+    moving = CoopManager:moving_state(player:id())
+    local shot = (fired_until[who_id] or 0) > time_global() and 7 or 0
+    if light_gem_mcm then
+        visual_memory_manager.marked[npc_id] = marked_by[npc_id] and marked_by[npc_id][who_id]
+        visual_memory_manager.pewpewmult = shot
+        camp_luminosity = 0
+        local position = who:position()
+        for _, binder in pairs(bind_campfire.campfires_all) do
+            if binder.campfire and binder.campfire:is_on() then
+                -- The provider compares squared distance with 42 + 4 / 53 + 4.
+                local sqr_distance = position:distance_to_sqr(binder.object:position())
+                if sqr_distance <= 46 then camp_luminosity = 0.45; break end
+                if sqr_distance <= 57 then camp_luminosity = 0.15 end
+            end
+        end
+    elseif IsPlayer(who_id) then
+        visual_memory_manager.muzzle_t[who_id] = shot
+    end
+    visual_memory_manager.get_camo_k = worn.camo
+    visual_memory_manager.jacketmult = worn.jacket
+    return OLD_visible(npc, who, time_delta, time_quant, luminocity, velocity_factor, velocity, distance, object_distance, always_visible_distance)
+end
+
+local function coop_player_left(id)
+    fired_until[id] = nil
+    worn_by[id] = nil
+    if not light_gem_mcm then visual_memory_manager.muzzle_t[id] = nil end
+    for _, by in pairs(marked_by) do by[id] = nil end
+end
+
+function Patch()
+    if not stealth_mcm or not (light_gem_mcm or light_gem) then return end
+    if IIsHost() then
+        if light_gem_mcm then
+            UnregisterScriptCallback("npc_on_before_hit", visual_memory_manager.npc_on_before_hit)
+            RegisterScriptCallback("npc_on_before_hit", npc_on_before_hit)
+            local env = getfenv(OLD_visible)
+            setfenv(OLD_visible, setmetatable({ camp_lum = setmetatable({}, { __index = function() return camp_luminosity end }) },
+                { __index = env, __newindex = env }))
+        end
+        UnregisterScriptCallback("actor_on_weapon_fired", visual_memory_manager.actor_on_weapon_fired)
+        RegisterScriptCallback("actor_on_weapon_fired", weapon_fired)
+        RegisterScriptCallback("coop_actor_on_weapon_fired", weapon_fired)
+        RegisterScriptCallback("coop_player_left", coop_player_left)
+        RegisterScriptCallback("server_entity_on_unregister", function(server) marked_by[server.id] = nil end)
+        RegisterScriptCallback("actor_on_net_destroy", function() marked_by, fired_until, worn_by = {}, {}, {} end)
+        visual_memory_manager.get_visible_value = get_visible_value
+        visual_memory_manager.IsMoveState = function(state) return IsMoveState(state, moving) end
+    end
+    if not light_gem_mcm then return end
+    UnregisterScriptCallback("actor_on_update", light_gem_mcm.light_gem)
+    RegisterScriptCallback("actor_on_update", actor_on_update)
+    RegisterScriptCallback("actor_on_net_destroy", hide)
+    RegisterScriptCallback("on_screen_resolution_changed", hide)
+    RegisterScriptCallback("main_menu_on_init", function() if level.present() then hide() end end)
+end

@@ -1,0 +1,45 @@
+; New Tasks (iTheon): the host's scenarios
+@[tasks_baba_yaga]
+actor_on_item_take = actor_on_item_take
+monster_on_death_callback = monster_on_death_callback
+
+@[tasks_brain_game]
+on_before_level_changing = clear_registry
+monster_on_before_hit = monster_on_before_hit
+monster_on_death_callback = monster_on_death
+
+@[tasks_dead_night]
+monster_on_death_callback = monster_on_death_callback
+
+@[tasks_gambling_with_life]
+on_before_level_changing = clear_registry
+monster_on_before_hit = monster_on_before_hit
+monster_on_death_callback = monster_on_death
+
+@[tasks_mirage]
+npc_on_death_callback = on_death_callback
+monster_on_death_callback = on_death_callback
+npc_on_choose_weapon = npc_on_choose_weapon
+actor_on_update = actor_on_update
+
+@[tasks_mystery_of_the_swamps]
+actor_on_first_update = actor_on_first_update
+monster_on_death_callback = monster_on_death_callback
+monster_on_before_hit = monster_on_before_hit
+npc_on_use = npc_on_use
+
+@[tasks_skyfall]
+physic_object_on_hit_callback = physic_object_on_hit_callback
+
+@[tasks_the_living_fire]
+npc_on_before_hit = npc_on_before_hit
+npc_on_death_callback = npc_on_death_callback
+
+@[tasks_house_of_horrors]
+monster_on_death_callback = monster_on_death_callback
+
+@[tasks_urgent_orders]
+actor_on_first_update = actor_on_first_update
+
+@[tasks_vengence_amplified]
+monster_on_death_callback = monster_on_death

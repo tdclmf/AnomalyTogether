@@ -1,0 +1,58 @@
+; AlifeTactics is the stalkers' and mutants' combat AI: the host runs every fight, so its per-creature records and fixes stay off a peer.
+@[at_ammo]
+npc_on_net_spawn = _on_net_spawn
+npc_on_net_destroy = _on_net_destroy
+server_entity_on_unregister = _on_entity_unregister
+
+@[at_attachments]
+npc_on_item_take = _on_item_take
+npc_on_net_destroy = _on_net_destroy
+server_entity_on_unregister = _on_entity_unregister
+
+@[at_commitment]
+npc_on_best_cover_changed = _on_best_cover_changed
+server_entity_on_unregister = _on_entity_unregister
+npc_on_combat_action_changed = _on_action_changed
+npc_on_death_callback = _on_death
+npc_on_hit_callback = _on_hit
+
+@[at_conduct]
+npc_on_combat_set_body_state = _on_combat_body_state
+server_entity_on_unregister = _on_entity_unregister
+npc_on_best_cover_changed = _on_cover_changed
+
+@[at_core]
+npc_on_net_spawn = _on_net_spawn
+npc_on_hit_callback = _on_hit
+npc_on_net_destroy = _on_net_destroy
+server_entity_on_unregister = _on_entity_unregister
+
+@[at_effects_resolver]
+npc_on_net_spawn = _on_net_spawn
+npc_on_death_callback = _on_death
+server_entity_on_unregister = _on_entity_unregister
+
+@[at_gear]
+npc_on_net_spawn = _on_net_spawn
+npc_on_item_take = _on_inventory_change
+npc_on_item_drop = _on_inventory_change
+server_entity_on_unregister = _on_entity_unregister
+
+@[at_healing]
+npc_on_net_spawn = _on_roster_spawn
+npc_on_net_destroy = _on_net_destroy
+server_entity_on_unregister = _on_entity_unregister
+
+@[at_maneuvers]
+npc_on_net_spawn = _register_graft
+npc_on_hit_callback = _on_hit
+
+@[at_mutants]
+monster_on_update = _on_mob_update
+server_entity_on_unregister = _on_entity_unregister
+
+@[at_reaction]
+npc_on_net_spawn = apply
+
+@[at_sound]
+npc_on_hear_callback = _on_hear

@@ -1,0 +1,111 @@
+; Raid into the Dark (GRA): the m_data roots that belong to the world. What a player carries stays personal:
+; the raid statistics and achievements, the notebook purchases and their cooldowns, the travel damage and the flags of a death.
+@[world_roots]
+
+; the modes the world was started with, the raid itself (ours: MPMain_GRA_patches)
+enable_raid_mode
+enable_raid_lite_mode
+gra_raid
+
+; raid_main, raid_tables, raid_save_manager
+raid_raid_timer
+first_update_surge
+reset_butcher_money
+raid_tables_raid_raid_time
+raid_save_idx
+raid_save_uid
+
+; the squads, mutants and anomalies of a raid level
+raid_current_anomaly_zones
+raid_comp_timer
+current_limit
+end_of_raid
+last_spawn_count
+preset_squad_mutants
+raid_sim_spawned
+raid_time_dospawn
+time_until_limit
+raid_squads_t
+raid_sim_dunge_spawned
+raid_squads_dunge
+squads_wounded_by_actor
+raid_objects_arranger
+raid_release_vanil_zones
+
+; the raid events
+raid_active_events
+raid_event_busy_smarts_t
+raid_event_squads
+raid_events_cur_level
+raid_events_reset_time
+
+; the raid tasks
+raid_active_tasks
+raid_busy_smarts_t
+raid_busy_stashes_t
+raid_reset_time
+raid_tasks_t
+raid_squad_track_id
+raid_dunge_active_tasks
+far_restrictor_id
+
+; the shelter: upgrades, radio, oasis, psi emitter
+raid_shelter_upgrades
+is_switch_raid_radio
+state_raid_radio
+oasis_removed
+oasis_spawned
+is_psi_emitter_card_agr_und
+is_psi_emitter_plan
+is_psi_emitter_plan_in_box
+is_psi_emitter_shelters
+
+; the dungeon of a map item: which map was used, its kind, the blocked exit and the squads' presets
+map_used_id
+map_used_typ
+restrictor_already_blocked
+nearest_restrictor_id
+type_dungeon
+level_name_dunge
+preset_mut_dunge
+preset_stal_dunge
+vehicle_id
+list_travel_items
+
+; the laboratories: route restrictors, the squads and the marks of a lab
+entrance_restrictors_sett
+exit_restrictors_sett
+acc_card_number_NPCs_killed
+acc_card_number_treas_found
+prev_level_lab_sim
+tiers_lab_is_spawned
+world_itm_labs_marks
+
+; GRA Barter, Ask for Level Intel, TBs 475 New Stashes
+barter_mdata
+gen_tier_art_barter_core
+intel_npcs
+small_treas
+items_by_treas
+
+; GRA Rojok Artifact System
+raid_artefacts_saved_artefacts
+raid_artefacts_queued_artefacts
+raid_saved_artifacts_to_scan
+raid_amount_arts_in_boxs
+raid_typs_arts
+raid_typs_arts_rnd
+number_artifacts_studied
+
+; Levels 0.53: the new levels' objects and the Redemption storyline
+objects_placed
+ai_vec_t
+redemption_3_start_time
+redemption_4_aggro_time
+redemption_4_start_time
+redemption_5_start_time
+redemption_end_items_found
+
+; Patches with info (tagged_patches): the host writes the record of a corpse and of the patch taken from it
+killed_by
+named_patches

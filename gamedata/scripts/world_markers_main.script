@@ -1,0 +1,1263 @@
+-- World markers: the group's marks on the world and on the PDA map. A personal marker is one player's own, a team marker belongs to the group, a temporary marker is a ping that fades. The map anchors are server objects, so the host makes them; it also keeps the group's markers in its save, and every machine draws what it holds. Any player may change or take off any team marker, a personal one is only its owner's.
+
+local ANCHOR = "world_markers_anchor"
+local PATH = "anomaly_together/world_markers/"
+local SPOT = { personal = "world_markers_personal_location", team = "world_markers_team_location" }
+local INVALID = 65535
+local ANCHOR_RADIUS = 5 -- a saved anchor still belongs to its marker when it lies this close
+local HOLD_MS = 650 -- a held key opens the editor, a tap places a marker
+local LOOK_RADIUS = 30 -- how near the crosshair a marker must be to be taken off
+local TASK_REFRESH_MS = 1000
+local SCREEN = { width = 1024, height = 768, label = 240, task_label = 320 }
+local EDITOR_UI = "WorldMarkersConfigEdit"
+
+local FONTS = { { style = "small", line = 12 }, { style = "medium", line = 16 }, { style = "large", line = 18 } }
+local PALETTE = {
+    { r = 0, g = 255, b = 64 }, { r = 80, g = 170, b = 255 }, { r = 90, g = 230, b = 120 }, { r = 235, g = 90, b = 230 },
+    { r = 255, g = 215, b = 65 }, { r = 80, g = 235, b = 225 }, { r = 255, g = 135, b = 55 }, { r = 150, g = 105, b = 255 },
+    { r = 195, g = 240, b = 80 }, { r = 255, g = 95, b = 165 }, { r = 85, g = 125, b = 255 }, { r = 60, g = 210, b = 165 },
+}
+
+local function track(default, low, high)
+    return { default = default, min = low, max = high, step = 1 }
+end
+
+local SETTINGS = {
+    marker_opacity = track(80, 10, 100),
+    show_pda_tasks = track(0, 0, 2),
+    task_marker_size = track(14, 12, 16),
+    task_text_size = track(1, 1, #FONTS),
+    task_show_distance = { default = true },
+    show_task_description = track(1, 0, 2),
+    personal_key = { default = 53 },
+    personal_marker_size = track(18, 10, 32),
+    personal_text_size = track(1, 1, #FONTS),
+    personal_show_distance = { default = true },
+    personal_r = track(255, 0, 255), personal_g = track(255, 0, 255), personal_b = track(255, 0, 255),
+    temporary_key = { default = 51 },
+    temporary_lifetime = track(30, 1, 60),
+    temporary_marker_size = track(18, 10, 32),
+    temporary_text_size = track(1, 1, #FONTS),
+    temporary_show_distance = { default = true },
+    temporary_show_owner = { default = false },
+    team_key = { default = 52 },
+    team_marker_size = track(18, 10, 32),
+    team_text_size = track(1, 1, #FONTS),
+    team_show_distance = { default = true },
+    team_auto_color = { default = true },
+    team_r = track(0, 0, 255), team_g = track(255, 0, 255), team_b = track(64, 0, 255),
+}
+
+-- the live editor's rows in order: setting, how it reads, and the colour group a colour row belongs to
+local LAYOUT = {
+    { "marker_opacity", "percent" }, "line",
+    { "show_pda_tasks", "mode" }, { "task_marker_size" }, { "task_text_size" }, { "task_show_distance", "flag" },
+    { "show_task_description", "mode" }, "line",
+    { "personal_key", "key" }, { "personal_marker_size" }, { "personal_text_size" }, { "personal_show_distance", "flag" },
+    { "personal_r", "color", "personal" }, { "personal_g", "color", "personal" }, { "personal_b", "color", "personal" }, "line",
+    { "temporary_key", "key" }, { "temporary_lifetime", "seconds" }, { "temporary_marker_size" }, { "temporary_text_size" },
+    { "temporary_show_distance", "flag" }, { "temporary_show_owner", "flag" }, "line",
+    { "team_key", "key" }, { "team_marker_size" }, { "team_text_size" }, { "team_show_distance", "flag" }, { "team_auto_color", "flag" },
+    { "team_r", "color", "team" }, { "team_g", "color", "team" }, { "team_b", "color", "team" },
+}
+
+local personal = {} -- this player's markers: id (the anchor), x, y, z, gv, level, description
+local team = {} -- the group's markers by anchor id: x, y, z, gv, level, owner, color, description; the host keeps them
+local temp = {} -- pings by owner: x, y, z, level, color, expires
+local colors = {} -- host: the colour of each player's team markers by name
+local owner_of = {} -- host: the player who owns each personal anchor
+local task_ids = {} -- peer: the tasks the host has, to look up among this player's own
+local task_markers = {}
+local revision = 0 -- bumped when a setting changes, so the HUD reads them again
+local menu_visible = false
+local hud, description_editor, config_editor
+local context -- the map click a menu entry will act on
+local hold -- the marker key held down: key, kind, since
+local color_key = "" -- the requested team colour the host was last told
+local next_task_refresh = 0
+
+-- SETTINGS
+
+function setting_default(id)
+    return SETTINGS[id].default
+end
+
+function setting_limit(id, field)
+    return SETTINGS[id][field]
+end
+
+local function setting(id)
+    local default = SETTINGS[id].default
+    return axr_main.config:r_value("options", PATH .. id, type(default) == "string" and 0 or type(default) == "boolean" and 1 or 2, default)
+end
+
+local function number(id)
+    local meta = SETTINGS[id]
+    return clamp(tonumber(setting(id)) or meta.default, meta.min, meta.max)
+end
+
+local function flag(id)
+    local value = setting(id)
+    return not (value == false or value == 0 or value == "0" or value == "false")
+end
+
+local function write_setting(id, value)
+    axr_main.config:w_value("options", PATH .. id, value)
+    axr_main.config:save()
+    revision = revision + 1
+end
+
+local function font(id)
+    return FONTS[math.floor(number(id) + 0.5)]
+end
+
+local function rgb(prefix)
+    return { r = number(prefix .. "_r"), g = number(prefix .. "_g"), b = number(prefix .. "_b") }
+end
+
+local function argb(color)
+    return GetARGB(math.floor(number("marker_opacity") * 2.55 + 0.5), color.r, color.g, color.b)
+end
+
+-- the colour this player asks the host to give his team markers, or nothing when the host may pick one
+local function requested_color()
+    if not flag("team_auto_color") then
+        return rgb("team")
+    end
+end
+
+local function to_host(fn, data)
+    if IIsHost() then
+        _G["world_markers_main"][fn](data)
+    else
+        OnICustomScriptAction("world_markers_main", fn, ISerialize(data), true, 0)
+    end
+end
+
+-- the point a player means, with the level and level vertex it lies in
+local function point_of(data)
+    local vertex = game_graph():vertex(data.gv)
+    local level_name = alife():level_name(vertex:level_id())
+    local at = vector():set(data.x, data.y, data.z)
+    return { x = data.x, y = data.y, z = data.z, gv = data.gv, level = level_name,
+        lv = level_name == level.name() and level.vertex_id(at) or vertex:level_vertex_id() }
+end
+
+-- MAP SPOTS
+
+local function hint_of(marker, kind)
+    local text = marker.description or ""
+    if kind == "team" then
+        return text ~= "" and text .. " \\n" .. marker.owner or marker.owner
+    end
+    return text ~= "" and text or game.translate_string("st_world_markers_personal_hint")
+end
+
+local function show_spot(marker, kind)
+    if alife_object(marker.id) then
+        local spot, hint = SPOT[kind], hint_of(marker, kind)
+        if level.map_has_object_spot(marker.id, spot) == 0 then
+            level.map_add_object_spot(marker.id, spot, hint)
+        else
+            level.map_change_spot_hint(marker.id, spot, hint)
+        end
+        local static = level.map_get_object_spot_static(marker.id, spot)
+        if static then
+            static:SetTextureColor(argb(marker.color or rgb("personal")))
+        end
+    end
+end
+
+local function refresh_spots()
+    for _, marker in ipairs(personal) do
+        show_spot(marker, "personal")
+    end
+    for _, marker in pairs(team) do
+        show_spot(marker, "team")
+    end
+end
+
+local function marker_of_anchor(id)
+    for _, marker in ipairs(personal) do
+        if marker.id == id then
+            return marker, "personal"
+        end
+    end
+    if team[id] then
+        return team[id], "team"
+    end
+end
+
+-- HOST: ANCHORS
+
+local function spawn_anchor(point)
+    return alife_create(ANCHOR, vector():set(point.x, point.y, point.z), point.lv, point.gv)
+end
+
+local function release_anchor(id)
+    owner_of[id] = nil
+    local se = alife_object(id)
+    if se then
+        alife_release(se)
+    end
+end
+
+-- a personal anchor the player already holds keeps its marker; otherwise he gets a new one
+local function personal_anchor(actor, point, wanted)
+    local se = wanted and alife_object(wanted)
+    if se and se:section_name() == ANCHOR and (owner_of[wanted] == nil or owner_of[wanted] == actor:id()) and not team[wanted]
+        and se.position:distance_to(vector():set(point.x, point.y, point.z)) <= ANCHOR_RADIUS then
+        owner_of[wanted] = actor:id()
+        return wanted
+    end
+    local created = spawn_anchor(point)
+    owner_of[created.id] = actor:id()
+    return created.id
+end
+
+function RequestPersonal(data)
+    if not IIsHost() then return end
+    local actor = CoopManager:RpcSender()
+    local point = point_of(data)
+    point.id, point.old = personal_anchor(actor, point, data.anchor), data.anchor
+    IRpcToActor(actor, "world_markers_main", "OnPersonal", ISerialize(point))
+end
+
+function ReleasePersonal(data)
+    if not IIsHost() then return end
+    if owner_of[data.id] == CoopManager:RpcSender():id() then
+        release_anchor(data.id)
+    end
+end
+
+-- HOST: TEAM AND TEMPORARY MARKERS
+
+local function color_distance(a, b)
+    return (a.r - b.r) ^ 2 + (a.g - b.g) ^ 2 + (a.b - b.b) ^ 2
+end
+
+local function hue(angle)
+    local sector = (angle % 360) / 60
+    local x = 1 - math.abs(sector % 2 - 1)
+    local r, g, b = 0, 0, 0
+    if sector < 1 then r, g = 1, x elseif sector < 2 then r, g = x, 1 elseif sector < 3 then g, b = 1, x
+    elseif sector < 4 then g, b = x, 1 elseif sector < 5 then r, b = x, 1 else r, b = 1, x end
+    return { r = math.floor(r * 255 + 0.5), g = math.floor(g * 255 + 0.5), b = math.floor(b * 255 + 0.5) }
+end
+
+-- the bright colour furthest from every other player's
+local function auto_color(nick)
+    local best, best_score = PALETTE[1], -1
+    local function consider(candidate)
+        if math.max(candidate.r, candidate.g, candidate.b) < 77 then
+            return
+        end
+        local nearest = math.huge
+        for owner, used in pairs(colors) do
+            if owner ~= nick then
+                nearest = math.min(nearest, color_distance(candidate, used))
+            end
+        end
+        if nearest > 0 and nearest > best_score then
+            best, best_score = candidate, nearest
+        end
+    end
+    for _, candidate in ipairs(PALETTE) do
+        consider(candidate)
+    end
+    for index = 0, 239 do
+        consider(hue(index * 137.5))
+    end
+    return { r = best.r, g = best.g, b = best.b }
+end
+
+local function broadcast_team(rows, gone)
+    OnICustomScriptAction("world_markers_main", "OnTeam", ISerialize({ rows = rows, gone = gone }), false, 0)
+end
+
+local function apply_team(row)
+    team[row.id] = row
+    show_spot(row, "team")
+end
+
+local function forget_team(id)
+    if team[id] then
+        level.map_remove_object_spot(id, SPOT.team)
+        team[id] = nil
+    end
+end
+
+-- the colour of a player's team markers: the one he asks for, the one he has, or one picked for him
+local function owner_color(nick, requested)
+    local current = colors[nick]
+    if requested and (not current or color_distance(current, requested) > 0) then
+        colors[nick] = requested
+    elseif not current then
+        colors[nick] = auto_color(nick)
+    end
+    return { r = colors[nick].r, g = colors[nick].g, b = colors[nick].b }
+end
+
+local function recolor(nick)
+    local rows = {}
+    for _, row in pairs(team) do
+        if row.owner == nick then
+            row.color = owner_color(nick)
+            apply_team(row)
+            rows[#rows + 1] = row
+        end
+    end
+    if #rows > 0 then
+        broadcast_team(rows, {})
+    end
+end
+
+function PlaceTeam(data)
+    if not IIsHost() then return end
+    local point = point_of(data)
+    local nick = CoopManager:name(CoopManager:RpcSender():id())
+    local row = { id = spawn_anchor(point).id, x = point.x, y = point.y, z = point.z, gv = point.gv, level = point.level,
+        owner = nick, color = owner_color(nick, data.color), description = "" }
+    apply_team(row)
+    broadcast_team({ row }, {})
+end
+
+function RemoveTeam(data)
+    if not IIsHost() then return end
+    local row = team[data.id]
+    if row then
+        forget_team(row.id)
+        release_anchor(row.id)
+        broadcast_team({}, { row.id })
+    end
+end
+
+function DescribeTeam(data)
+    if not IIsHost() then return end
+    local row = team[data.id]
+    if row then
+        row.description = data.text
+        apply_team(row)
+        broadcast_team({ row }, {})
+    end
+end
+
+-- the player's colour changed: the one given, or one picked again when none is given
+function SetColor(data)
+    if not IIsHost() then return end
+    local nick = CoopManager:name(CoopManager:RpcSender():id())
+    colors[nick] = data.color or auto_color(nick)
+    recolor(nick)
+end
+
+local function show_temp(row)
+    row.expires = time_global() + number("temporary_lifetime") * 1000
+    temp[row.owner] = row
+end
+
+function PlaceTemp(data)
+    if not IIsHost() then return end
+    local point = point_of(data)
+    local nick = CoopManager:name(CoopManager:RpcSender():id())
+    local row = { owner = nick, x = point.x, y = point.y, z = point.z, level = point.level, color = owner_color(nick, data.color) }
+    show_temp(row)
+    OnICustomScriptAction("world_markers_main", "OnTemp", ISerialize(row), false, 0)
+end
+
+local function active_task_ids()
+    local ids = {}
+    for id, info in pairs(task_manager.get_task_manager().task_info) do
+        if info.status == "selected" or info.t ~= nil then
+            ids[#ids + 1] = id
+        end
+    end
+    return ids
+end
+
+-- the group shares its tasks, and the host is the one that knows which are open
+local function share_tasks()
+    OnICustomScriptAction("world_markers_main", "OnTasks", ISerialize({ ids = active_task_ids() }), false, 0)
+end
+
+function Request()
+    if not IIsHost() then return end
+    local actor = CoopManager:RpcSender()
+    local rows = {}
+    for _, row in pairs(team) do
+        rows[#rows + 1] = row
+    end
+    IRpcToActor(actor, "world_markers_main", "OnTeam", ISerialize({ rows = rows, gone = {}, whole = true }))
+    IRpcToActor(actor, "world_markers_main", "OnTasks", ISerialize({ ids = active_task_ids() }))
+end
+
+-- PEER
+
+function OnPersonal(row)
+    local marker
+    for _, held in ipairs(personal) do
+        if row.old and held.id == row.old then
+            marker = held
+        end
+    end
+    if marker then
+        marker.id = row.id
+    else
+        marker = { id = row.id, x = row.x, y = row.y, z = row.z, gv = row.gv, level = row.level, description = "" }
+        personal[#personal + 1] = marker
+    end
+    show_spot(marker, "personal")
+end
+
+function OnTeam(data)
+    if IIsHost() then
+        return
+    end
+    if data.whole then
+        for id in pairs(team) do forget_team(id) end
+    end
+    for _, row in ipairs(data.rows) do
+        apply_team(row)
+    end
+    for _, id in ipairs(data.gone) do
+        forget_team(id)
+    end
+end
+
+function OnTemp(row)
+    if not IIsHost() then
+        show_temp(row)
+    end
+end
+
+function OnTasks(data)
+    if not IIsHost() then
+        task_ids = data.ids
+    end
+end
+
+-- MARKERS THE PLAYER MAKES AND TAKES OFF
+
+local function request_personal(point, anchor)
+    to_host("RequestPersonal", { x = point.x, y = point.y, z = point.z, gv = point.gv, anchor = anchor })
+end
+
+local function place_team(point)
+    to_host("PlaceTeam", { x = point.x, y = point.y, z = point.z, gv = point.gv, color = requested_color() })
+end
+
+local function place_temp(point)
+    to_host("PlaceTemp", { x = point.x, y = point.y, z = point.z, gv = point.gv, color = requested_color() })
+end
+
+local function remove(kind, marker)
+    if kind == "personal" then
+        level.map_remove_object_spot(marker.id, SPOT.personal)
+        for index, held in ipairs(personal) do
+            if held == marker then
+                table.remove(personal, index)
+                break
+            end
+        end
+        to_host("ReleasePersonal", { id = marker.id })
+    else
+        to_host("RemoveTeam", { id = marker.id })
+    end
+end
+
+local function describe(kind, marker, text)
+    text = text:sub(1, 96)
+    if kind == "personal" then
+        marker.description = text
+        show_spot(marker, "personal")
+    else
+        to_host("DescribeTeam", { id = marker.id, text = text })
+    end
+end
+
+-- what the player looks at, as a point a marker can stand on
+local function look_point()
+    local camera = device().cam_pos
+    local target = level.get_target_pos()
+    local result = level.get_target_result()
+    local element = result and tonumber(result.element)
+    if camera:distance_to(target) > 0.01 and result and (result.object or element and element >= 0 and element < 2147483647) then
+        return { x = target.x, y = target.y, z = target.z, gv = db.actor:game_vertex_id() }
+    end
+end
+
+local function marker_under_crosshair(kind)
+    local best, best_distance = nil, LOOK_RADIUS * LOOK_RADIUS
+    local list = kind == "personal" and personal or team
+    for _, marker in pairs(list) do
+        if marker.level == level.name() then
+            local screen = game.world2ui(vector():set(marker.x, marker.y, marker.z), false, false)
+            local dx, dy = screen.x - SCREEN.width * 0.5, screen.y - SCREEN.height * 0.5
+            if screen.x ~= -9999 and screen.y ~= 0 and dx * dx + dy * dy <= best_distance then
+                best, best_distance = marker, dx * dx + dy * dy
+            end
+        end
+    end
+    return best
+end
+
+local function place(kind)
+    local held = kind ~= "temporary" and marker_under_crosshair(kind)
+    if held then
+        remove(kind, held)
+        return
+    end
+    local point = look_point()
+    if point then
+        if kind == "personal" then
+            request_personal(point)
+        elseif kind == "team" then
+            place_team(point)
+        else
+            place_temp(point)
+        end
+    end
+end
+
+local function color_signature()
+    local color = requested_color()
+    return color and string.format("%d,%d,%d", color.r, color.g, color.b) or "auto"
+end
+
+-- the team colour the host holds for this player follows the setting
+local function send_color()
+    local key = color_signature()
+    if key ~= color_key then
+        color_key = key
+        to_host("SetColor", { color = requested_color() })
+    end
+end
+
+-- TASK MARKERS
+
+local function place_of(id)
+    local object = level.object_by_id(id)
+    if object then
+        local at = object:position()
+        return at.x, at.y, at.z, level.name()
+    end
+    local se = alife_object(id)
+    if se then
+        return se.position.x, se.position.y, se.position.z, alife():level_name(game_graph():vertex(se.m_game_vertex_id):level_id())
+    end
+end
+
+local function collect_task_markers()
+    task_markers = {}
+    local mode = number("show_pda_tasks")
+    if mode == 0 then
+        return
+    end
+    local actor, seen = db.actor, {}
+    for _, id in ipairs(IIsHost() and active_task_ids() or task_ids) do
+        local task = actor:get_task(id, false)
+        local target = task and task:get_map_object_id()
+        local selected = task and actor:is_active_task(task)
+        if target and target > 0 and target < INVALID and (mode == 2 or selected) then
+            local spot = task:get_map_location()
+            local x, y, z, level_name = place_of(target)
+            local key = target .. ":" .. spot
+            if x and (not seen[key] or selected and not task_markers[seen[key]].selected) then
+                local index = seen[key] or #task_markers + 1
+                seen[key] = index
+                task_markers[index] = { x = x, y = y, z = z, level = level_name, selected = selected,
+                    storyline = spot:find("storyline", 1, true) ~= nil, title = game.translate_string(task:get_title()) }
+            end
+        end
+    end
+end
+
+-- HUD
+
+local function pda_open()
+    local menu = ActorMenu.get_pda_menu()
+    return menu ~= nil and menu:IsShown()
+end
+
+local LABELS = {
+    marker = {
+        small = { "marker_distance_label_small", "marker_description_label_small", "marker_owner_label_small" },
+        medium = { "marker_distance_label", "marker_description_label", "marker_owner_label" },
+        large = { "marker_distance_label_large", "marker_description_label_large", "marker_owner_label_large" },
+    },
+    task = {
+        small = { "task_distance_label_small", "task_title_label_small" },
+        medium = { "task_distance_label", "task_title_label" },
+        large = { "task_distance_label_large", "task_title_label_large" },
+    },
+}
+
+class "world_markers_hud" (CUIScriptWnd)
+
+function world_markers_hud:__init() super()
+    self:SetWndRect(Frect():set(0, 0, SCREEN.width, SCREEN.height))
+    self:SetAutoDelete(true)
+    self:Enable(false)
+    self.xml = CScriptXmlInit()
+    self.xml:ParseFile("ui_world_markers.xml")
+    self.markers, self.tasks = {}, {}
+end
+
+function world_markers_hud:new_slot(kind, icons)
+    local slot = { icons = {}, sets = {}, active = false }
+    for name, id in pairs(icons) do
+        slot.icons[name] = self.xml:InitStatic(id, self)
+        slot.icons[name]:Show(false)
+    end
+    for style, ids in pairs(LABELS[kind]) do
+        slot.sets[style] = {}
+        for index, id in ipairs(ids) do
+            local static = self.xml:InitStatic(id, self)
+            static:Show(false)
+            slot.sets[style][index] = { static = static, text = static:TextControl(), on = false }
+        end
+    end
+    return slot
+end
+
+local function hide_slot(slot)
+    if slot.active then
+        for _, icon in pairs(slot.icons) do
+            icon:Show(false)
+        end
+        for _, set in pairs(slot.sets) do
+            for _, label in ipairs(set) do
+                label.static:Show(false)
+                label.on = false
+            end
+        end
+        slot.active = false
+    end
+end
+
+local function put(label, text, x, y, width, height, color)
+    if text then
+        label.static:SetWndSize(vector2():set(width, height))
+        label.static:SetWndPos(vector2():set(x, y))
+        label.text:SetText(text)
+        label.text:SetTextColor(color)
+        if not label.on then
+            label.static:Show(true)
+            label.on = true
+        end
+    elseif label.on then
+        label.static:Show(false)
+        label.on = false
+    end
+end
+
+-- the icon and up to three rows of text of a slot; the rows of the other font sizes are put away
+local function draw(slot, icon, style, rows, x, y, width, line, color)
+    slot.active = true
+    for name, shown in pairs(slot.icons) do
+        shown:Show(name == icon)
+    end
+    for name, set in pairs(slot.sets) do
+        for index, label in ipairs(set) do
+            put(label, name == style and rows[index] or nil, x, y + line * (index - 1), width, line, color)
+        end
+    end
+end
+
+local function marker_width(size)
+    local screen = device()
+    return size * ((screen.height / screen.width) / (SCREEN.height / SCREEN.width))
+end
+
+-- the settings a frame draws with, read again only after one changed
+local frame = { revision = -1 }
+
+local function frame_settings()
+    if frame.revision ~= revision then
+        frame = { revision = revision, opacity = number("marker_opacity"), kinds = {}, personal_color = rgb("personal"),
+            task_size = number("task_marker_size"), task_font = font("task_text_size"),
+            task_description = number("show_task_description"), task_distance = flag("task_show_distance"),
+            temp_owner = flag("temporary_show_owner") }
+        frame.task_width = marker_width(frame.task_size)
+        for _, kind in ipairs({ "personal", "team", "temporary" }) do
+            local size = number(kind .. "_marker_size")
+            frame.kinds[kind] = { size = size, width = marker_width(size), font = font(kind .. "_text_size"),
+                distance = flag(kind .. "_show_distance") }
+        end
+    end
+    return frame
+end
+
+local function visible_on_screen(screen, width, size)
+    return screen.x ~= -9999 and screen.y ~= 0 and screen.x >= width * 0.5 and screen.x <= SCREEN.width - width * 0.5
+        and screen.y >= size * 0.5 and screen.y <= SCREEN.height - size * 0.5
+end
+
+-- where the edge of the screen shows a ping that is out of sight
+local function edge_position(at, width, size)
+    local screen = device()
+    local dx, dy, dz = at.x - screen.cam_pos.x, at.y - screen.cam_pos.y, at.z - screen.cam_pos.z
+    local right = dx * screen.cam_right.x + dy * screen.cam_right.y + dz * screen.cam_right.z
+    local top = dx * screen.cam_top.x + dy * screen.cam_top.y + dz * screen.cam_top.z
+    local distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+    local margin = 18
+    local x = right >= 0 and SCREEN.width - width - margin or margin
+    local vertical = top / math.max(math.abs(right) + distance * 0.25, 1)
+    local y = SCREEN.height * 0.5 - clamp(vertical, -1, 1) * (SCREEN.height * 0.5 - size - margin) - size * 0.5
+    return x, clamp(y, margin, SCREEN.height - size - margin)
+end
+
+function world_markers_hud:show_marker(slot, marker, kind, settings, actor_pos)
+    local own = settings.kinds[kind]
+    local at = vector():set(marker.x, marker.y, marker.z)
+    local screen = game.world2ui(at, false, false)
+    local color = argb(marker.color or settings.personal_color)
+    local icon = slot.icons[kind]
+    if not visible_on_screen(screen, own.width, own.size) then
+        if kind ~= "temporary" then
+            return hide_slot(slot)
+        end
+        local x, y = edge_position(at, own.width, own.size)
+        draw(slot, kind, nil, {}, 0, 0, 0, 0, color)
+        icon:SetWndSize(vector2():set(own.width, own.size))
+        icon:SetWndPos(vector2():set(x, y))
+        icon:SetTextureColor(color)
+        return
+    end
+    local rows = {}
+    if own.distance then
+        rows[1] = string.format("%.0f m", actor_pos:distance_to(at))
+    end
+    for _, text in ipairs({ marker.description or "", kind == "team" and marker.owner or kind == "temporary" and settings.temp_owner and marker.owner or "" }) do
+        if text ~= "" then
+            rows[#rows + 1] = text
+        end
+    end
+    local offset = math.floor(own.size * 0.5 + 6.5)
+    draw(slot, kind, own.font.style, rows, screen.x - SCREEN.label / 2, screen.y + offset, SCREEN.label, own.font.line, color)
+    icon:SetWndSize(vector2():set(own.width, own.size))
+    icon:SetWndPos(vector2():set(screen.x - own.width / 2, screen.y - own.size / 2))
+    icon:SetTextureColor(color)
+end
+
+function world_markers_hud:show_task(slot, marker, settings, actor_pos)
+    local at = vector():set(marker.x, marker.y, marker.z)
+    local screen = game.world2ui(at, false, false)
+    if screen.x == -9999 or screen.y == 0 then
+        return hide_slot(slot)
+    end
+    local color = argb({ r = 255, g = 255, b = 255 })
+    local icon = marker.storyline and "storyline" or "secondary"
+    local title = (settings.task_description == 2 or settings.task_description == 1 and marker.selected) and marker.title or nil
+    local rows = settings.task_distance and { string.format("%.0f m", actor_pos:distance_to(at)), title } or { title }
+    local offset = math.floor(settings.task_size * 0.5 + 7.5)
+    draw(slot, icon, settings.task_font.style, rows, screen.x - SCREEN.task_label / 2, screen.y + offset, SCREEN.task_label, settings.task_font.line, color)
+    slot.icons[icon]:SetWndSize(vector2():set(settings.task_width, settings.task_size))
+    slot.icons[icon]:SetWndPos(vector2():set(screen.x - settings.task_width / 2, screen.y - settings.task_size / 2))
+    slot.icons[icon]:SetTextureColor(color)
+end
+
+function world_markers_hud:Update()
+    CUIScriptWnd.Update(self)
+    local drawn, tasks = {}, {}
+    local shown = not (menu_visible or pda_open())
+    if shown then
+        local here = level.name()
+        for _, marker in ipairs(personal) do
+            if marker.level == here then drawn[#drawn + 1] = { marker, "personal" } end
+        end
+        for _, marker in pairs(team) do
+            if marker.level == here then drawn[#drawn + 1] = { marker, "team" } end
+        end
+        for _, marker in pairs(temp) do
+            if marker.level == here then drawn[#drawn + 1] = { marker, "temporary" } end
+        end
+    end
+    local settings, actor_pos = frame_settings(), db.actor:position()
+    while #self.markers < #drawn do
+        self.markers[#self.markers + 1] = self:new_slot("marker", { personal = "personal_marker_icon", team = "team_marker_icon", temporary = "temporary_marker_icon" })
+    end
+    for index, slot in ipairs(self.markers) do
+        local entry = drawn[index]
+        if entry then self:show_marker(slot, entry[1], entry[2], settings, actor_pos) else hide_slot(slot) end
+    end
+    if shown then
+        for _, marker in ipairs(task_markers) do
+            if marker.level == level.name() then tasks[#tasks + 1] = marker end
+        end
+    end
+    while #self.tasks < #tasks do
+        self.tasks[#self.tasks + 1] = self:new_slot("task", { storyline = "task_storyline_icon", secondary = "task_secondary_icon" })
+    end
+    for index, slot in ipairs(self.tasks) do
+        if tasks[index] then self:show_task(slot, tasks[index], settings, actor_pos) else hide_slot(slot) end
+    end
+end
+
+local function create_hud()
+    hud = world_markers_hud()
+    get_hud():AddDialogToRender(hud)
+end
+
+local function destroy_hud()
+    menu_visible = false
+    if description_editor then
+        description_editor:Close()
+    end
+    if hud then
+        get_hud():RemoveDialogToRender(hud)
+        hud = nil
+    end
+end
+
+-- DESCRIPTION EDITOR
+
+class "world_markers_description_editor" (CUIScriptWnd)
+
+function world_markers_description_editor:__init(kind, marker) super()
+    self:Show(false)
+    self:SetAutoDelete(true)
+    self:SetWndRect(Frect():set(0, 0, SCREEN.width, SCREEN.height))
+    self.kind, self.marker = kind, marker
+    self.xml = CScriptXmlInit()
+    self.xml:ParseFile("ui_world_markers.xml")
+    self.panel = self.xml:InitStatic("description_editor", self)
+    self.xml:InitStatic("description_editor:frame_base", self.panel)
+    self.xml:InitTextWnd("description_editor:title", self.panel)
+    self.edit = self.xml:InitEditBox("description_editor:edit", self.panel)
+    self:Register(self.edit, "description_edit")
+    self:Register(self.xml:Init3tButton("description_editor:save_button", self.panel), "description_save")
+    self:Register(self.xml:Init3tButton("description_editor:cancel_button", self.panel), "description_cancel")
+    self:AddCallback("description_save", ui_events.BUTTON_CLICKED, self.Commit, self)
+    self:AddCallback("description_cancel", ui_events.BUTTON_CLICKED, self.Close, self)
+    self.edit:SetText(marker.description or "")
+end
+
+function world_markers_description_editor:OnKeyboard(dik, keyboard_action)
+    CUIScriptWnd.OnKeyboard(self, dik, keyboard_action)
+    if keyboard_action == ui_events.WINDOW_KEY_PRESSED then
+        if dik == DIK_keys.DIK_RETURN or dik == DIK_keys.DIK_NUMPADENTER then
+            self:Commit()
+        elseif dik == DIK_keys.DIK_ESCAPE then
+            self:Close()
+        end
+    end
+    return true
+end
+
+function world_markers_description_editor:Commit()
+    describe(self.kind, self.marker, self.edit:GetText() or "")
+    self:Close()
+end
+
+function world_markers_description_editor:Close()
+    self.edit:CaptureFocus(false)
+    self:HideDialog()
+    Unregister_UI("WorldMarkersDescription")
+    description_editor = nil
+end
+
+local function open_description_editor(kind, marker)
+    if description_editor then
+        description_editor:Close()
+    end
+    description_editor = world_markers_description_editor(kind, marker)
+    description_editor:ShowDialog()
+    description_editor.edit:CaptureFocus(true)
+    Register_UI("WorldMarkersDescription", "WorldMarkersDescription")
+end
+
+-- PDA MAP MENUS
+
+local function on_map_right_click(ui, map)
+    context = nil
+    -- the hint is set only when a spot is under the cursor: PAW on the host puts its own zone's id into object_id before this runs
+    if map and map.pos and map.hint == nil then
+        context = { x = map.pos.x, y = map.pos.y, z = map.pos.z, gv = map.gvid }
+        ui:AddItem(game.translate_string("st_world_markers_context_place_personal"))
+        ui:AddItem(game.translate_string("st_world_markers_context_place_team"))
+    end
+end
+
+local function map_spot_menu_add_property(ui, id)
+    context = nil
+    local marker, kind = marker_of_anchor(tonumber(id))
+    if marker then
+        context = { marker = marker, kind = kind }
+        ui:AddItem(game.translate_string("st_world_markers_context_configure"))
+        ui:AddItem(game.translate_string("st_world_markers_context_remove"))
+    end
+end
+
+local function map_spot_menu_property_clicked(_, _, _, prop)
+    local click = context
+    context = nil
+    if not click then
+        return
+    end
+    if click.marker then
+        if prop == game.translate_string("st_world_markers_context_remove") then
+            remove(click.kind, click.marker)
+        elseif prop == game.translate_string("st_world_markers_context_configure") then
+            open_description_editor(click.kind, click.marker)
+        end
+    elseif prop == game.translate_string("st_world_markers_context_place_personal") then
+        request_personal(click)
+    elseif prop == game.translate_string("st_world_markers_context_place_team") then
+        place_team(click)
+    end
+end
+
+-- KEYS: a tap places a marker, a held key opens the editor
+
+local function marker_kind(key)
+    for _, kind in ipairs({ "temporary", "personal", "team" }) do
+        if key == tonumber(setting(kind .. "_key")) and key > 0 then
+            return kind
+        end
+    end
+end
+
+local function on_key_press(key)
+    local kind = marker_kind(key)
+    if kind and not config_editor and not description_editor and not (hold and hold.key == key) then
+        hold = { key = key, kind = kind, since = time_global() }
+    end
+end
+
+local function on_key_release(key)
+    if hold and hold.key == key then
+        local kind = hold.kind
+        hold = nil
+        place(kind)
+    end
+end
+
+-- LIVE EDITOR
+
+local BLOCKED_KEYS = { [58] = true, [337] = true, [338] = true, [339] = true }
+
+local function key_name(key)
+    return key > 0 and dik_to_keyname(key, true) or ""
+end
+
+local function bounds(row)
+    if row[2] == "flag" then
+        return 0, 1, 1
+    end
+    local meta = SETTINGS[row[1]]
+    return meta.min, meta.max, meta.step
+end
+
+local function row_value(row)
+    if row[2] == "flag" then
+        return flag(row[1]) and 1 or 0
+    end
+    local low, high, step = bounds(row)
+    return clamp(low + math.floor((number(row[1]) - low) / step + 0.5) * step, low, high)
+end
+
+local function row_text(row, value)
+    local kind = row[2]
+    if kind == "mode" then
+        return game.translate_string(({ [0] = "st_world_markers_disabled", "st_world_markers_some", "st_world_markers_enabled" })[value])
+    elseif kind == "flag" then
+        return game.translate_string(value == 1 and "st_world_markers_enabled" or "st_world_markers_disabled")
+    elseif kind == "seconds" then
+        return value .. " " .. game.translate_string("st_world_markers_seconds_short")
+    elseif kind == "percent" then
+        return value .. "%"
+    end
+    return tostring(value)
+end
+
+local function row_set(row, value)
+    write_setting(row[1], row[2] == "flag" and value == 1 or value)
+    if row[1]:find("^team_") then
+        send_color()
+    end
+end
+
+local function preview_color(group)
+    return GetARGB(255, number(group .. "_r"), number(group .. "_g"), number(group .. "_b"))
+end
+
+class "world_markers_config_editor" (CUIScriptWnd)
+
+function world_markers_config_editor:__init() super()
+    self:Show(false)
+    self:SetWndRect(Frect():set(0, 0, SCREEN.width, SCREEN.height))
+    self:SetAutoDelete(true)
+    self.xml = CScriptXmlInit()
+    local xml, root = self.xml, "live_config"
+    xml:ParseFile("ui_world_markers.xml")
+    self.dialog = xml:InitStatic(root, self)
+    xml:InitFrame(root .. ":frame", self.dialog)
+    self.scroll = xml:InitScrollView(root .. ":scroll", self.dialog)
+    self.scroll:Clear()
+    self.track, self.value, self.number, self.preview, self.key_text = {}, {}, {}, {}, {}
+    for index, row in ipairs(LAYOUT) do
+        local line
+        if row == "line" then
+            line = xml:InitStatic(root .. ":divider", nil)
+            xml:InitStatic(root .. ":divider:line", line):SetTextureColor(GetARGB(255, 200, 200, 200))
+        else
+            line = xml:InitStatic(root .. ":st", nil)
+            local group = row[1]:find("^team_") and "together" or "general"
+            xml:InitStatic(root .. ":cap", line):TextControl():SetText(game.translate_string("ui_mm_world_markers_" .. group .. "_" .. row[1]))
+            if row[2] == "key" then
+                xml:InitFrame(root .. ":key_bind_frame", line)
+                self.key_text[index] = xml:InitStatic(root .. ":key_bind_text", line)
+                self.key_text[index]:TextControl():SetText(key_name(tonumber(setting(row[1]))))
+                self:Register(xml:Init3tButton(root .. ":key_bind_button", line), "key_bind_" .. index)
+                self:AddCallback("key_bind_" .. index, ui_events.BUTTON_CLICKED, function(editor) editor:BeginKeyBinding(index) end, self)
+            else
+                self.track[index] = xml:InitTrackBar(root .. ":track", line)
+                local low, high, step = bounds(row)
+                self.track[index]:SetStep(step)
+                self.track[index]:SetOptFBounds(low, high)
+                self.number[index] = xml:InitTextWnd(root .. ":num", line)
+                if row[1]:find("_g$") then
+                    self.preview[row[3]] = xml:InitStatic(root .. ":color_preview", line)
+                    self.preview[row[3]]:SetTextureColor(preview_color(row[3]))
+                end
+                self.value[index] = row_value(row)
+                self.track[index]:SetFValue(self.value[index])
+                self.number[index]:SetText(row_text(row, self.value[index]))
+            end
+        end
+        self.scroll:AddWindow(line, true)
+        line:SetAutoDelete(true)
+    end
+    RegisterScriptCallback("actor_on_net_destroy", self)
+end
+
+function world_markers_config_editor:actor_on_net_destroy()
+    self:Close()
+end
+
+function world_markers_config_editor:BeginKeyBinding(index)
+    if self.binding then
+        self.key_text[self.binding]:TextControl():SetText(key_name(tonumber(setting(LAYOUT[self.binding][1]))))
+    end
+    self.binding = index
+    self.key_text[index]:TextControl():SetText("<?>")
+end
+
+function world_markers_config_editor:Update()
+    CUIScriptWnd.Update(self)
+    for index, control in pairs(self.track) do
+        if control:IsCursorOverWindow() then
+            local row = LAYOUT[index]
+            local low, high, step = bounds(row)
+            local value = clamp(low + math.floor((control:GetFValue() - low) / step + 0.5) * step, low, high)
+            if value ~= self.value[index] then
+                self.value[index] = value
+                row_set(row, value)
+                self.number[index]:SetText(row_text(row, value))
+                if row[3] then
+                    self.preview[row[3]]:SetTextureColor(preview_color(row[3]))
+                end
+                return
+            end
+        end
+    end
+end
+
+function world_markers_config_editor:OnKeyboard(dik, keyboard_action)
+    if keyboard_action == ui_events.WINDOW_KEY_PRESSED then
+        if self.binding then
+            if dik == DIK_keys.DIK_ESCAPE or key_name(dik) ~= "" and not BLOCKED_KEYS[dik] then
+                local index, key = self.binding, dik ~= DIK_keys.DIK_ESCAPE and dik or -1
+                self.binding = nil
+                write_setting(LAYOUT[index][1], key)
+                self.key_text[index]:TextControl():SetText(key_name(key))
+            end
+            return true
+        elseif dik == DIK_keys.DIK_ESCAPE then
+            self:Close()
+            return true
+        end
+    end
+    return CUIScriptWnd.OnKeyboard(self, dik, keyboard_action)
+end
+
+function world_markers_config_editor:Close()
+    UnregisterScriptCallback("actor_on_net_destroy", self)
+    hold = nil
+    self:HideDialog()
+    self:Show(false)
+    Unregister_UI(EDITOR_UI)
+    config_editor = nil
+end
+
+local function start_live_config()
+    exec_console_cmd("main_menu off")
+    if not (config_editor and config_editor:IsShown()) then
+        config_editor = config_editor or world_markers_config_editor()
+        config_editor:ShowDialog(false)
+        Register_UI(EDITOR_UI, "WorldMarkers")
+    end
+end
+
+-- the options page closes first, so the editor opens over the game
+function open_live_config(options_self)
+    if level.present() then
+        if options_self then
+            options_self:On_Cancel()
+        end
+        start_live_config()
+    end
+end
+
+-- PERSISTENCE
+
+local function save_state(data)
+    local saved = {}
+    for _, marker in ipairs(personal) do
+        saved[#saved + 1] = { id = marker.id, x = marker.x, y = marker.y, z = marker.z, gv = marker.gv, level = marker.level,
+            description = marker.description }
+    end
+    data.world_markers_markers = saved
+    if IIsHost() then
+        local rows = {}
+        for _, row in pairs(team) do
+            rows[#rows + 1] = row
+        end
+        data.world_markers_team, data.world_markers_team_colors = rows, colors
+    end
+end
+
+local function saved_marker(item)
+    local x, y, z, gv = tonumber(item.x), tonumber(item.y), tonumber(item.z), tonumber(item.gv or item.gvid)
+    local id = tonumber(item.id or item.anchor_id or item.server_id)
+    if x and y and z and gv then
+        return { id = id, x = x, y = y, z = z, gv = gv, level = item.level or item.level_name, description = tostring(item.description or "") }
+    end
+end
+
+-- saves from before the group's markers had a list of their own keep them among the personal ones
+local function load_state(data)
+    personal, temp, colors, owner_of = {}, {}, {}, {}
+    if IIsHost() then team = {} end
+    for _, item in ipairs(data.world_markers_markers or {}) do
+        local marker = saved_marker(item)
+        if marker and item.kind ~= "team" then
+            personal[#personal + 1] = marker
+        elseif marker and IIsHost() then
+            marker.owner, marker.color = item.owner_nick or "Player", { r = item.color_r or 0, g = item.color_g or 255, b = item.color_b or 64 }
+            team[marker.id] = marker
+        end
+    end
+    if IIsHost() then
+        for _, row in ipairs(data.world_markers_team or {}) do
+            team[row.id] = row
+        end
+        for nick, color in pairs(data.world_markers_team_colors or {}) do
+            colors[nick] = color
+        end
+    end
+    revision = revision + 1
+end
+
+-- the saved anchors still stand, or are made again where the markers were
+local function restore_anchors()
+    local rows = {}
+    for _, row in pairs(team) do
+        rows[#rows + 1] = row
+    end
+    for _, row in ipairs(rows) do
+        local se = alife_object(row.id)
+        if not se or se:section_name() ~= ANCHOR then
+            team[row.id] = nil
+            row.id = spawn_anchor(point_of(row)).id
+            team[row.id] = row
+        end
+    end
+    for _, marker in ipairs(personal) do
+        marker.id = personal_anchor(db.actor, point_of(marker), marker.id)
+    end
+end
+
+-- CALLBACKS
+
+local function actor_on_first_update()
+    color_key = color_signature()
+    create_hud()
+    if IIsHost() then
+        restore_anchors()
+        share_tasks()
+    end
+    refresh_spots()
+end
+
+local function actor_on_update()
+    if hold and time_global() - hold.since >= HOLD_MS then
+        hold = nil
+        start_live_config()
+    end
+    local now = time_global()
+    for owner, ping in pairs(temp) do
+        if now >= ping.expires then
+            temp[owner] = nil
+        end
+    end
+    if now >= next_task_refresh then
+        next_task_refresh = now + TASK_REFRESH_MS
+        collect_task_markers()
+        if not IIsHost() then refresh_spots() end
+    end
+end
+
+-- a peer's markers and the group's are asked for once the peer has its own state and its actor
+local function ask_markers()
+    to_host("Request", {})
+    for _, marker in ipairs(personal) do
+        request_personal(marker, marker.id)
+    end
+end
+
+local function GUI_on_show(name)
+    if name and name:lower():find("pda", 1, true) then
+        refresh_spots()
+    end
+end
+
+local function on_option_change()
+    revision = revision + 1
+    if level.present() then
+        refresh_spots()
+        send_color()
+    end
+end
+
+function on_game_start()
+    RegisterScriptCallback("main_menu_on_init", function() menu_visible = level.present() end)
+    RegisterScriptCallback("main_menu_on_quit", function() menu_visible = false end)
+    RegisterScriptCallback("on_option_change", on_option_change)
+    RegisterScriptCallback("on_localization_change", function() revision = revision + 1; refresh_spots() end)
+    RegisterScriptCallback("on_screen_resolution_changed", function()
+        if config_editor then config_editor:Close() end
+        destroy_hud()
+        create_hud()
+        revision = revision + 1
+    end)
+    RegisterScriptCallback("actor_on_task_callback", function()
+        if IIsHost() then share_tasks() end
+    end)
+    RegisterScriptCallback("coop_alife_ready", refresh_spots)
+    if not IIsHost() then
+        RegisterScriptCallback("actor_on_first_update", ask_markers)
+    end
+    RegisterScriptCallback("GUI_on_show", GUI_on_show)
+    RegisterScriptCallback("actor_on_first_update", actor_on_first_update)
+    RegisterScriptCallback("actor_on_update", actor_on_update)
+    RegisterScriptCallback("actor_on_net_destroy", destroy_hud)
+    RegisterScriptCallback("on_level_changing", destroy_hud)
+    RegisterScriptCallback("on_key_press", on_key_press)
+    RegisterScriptCallback("on_key_release", on_key_release)
+    RegisterScriptCallback("save_state", save_state)
+    RegisterScriptCallback("load_state", load_state)
+    RegisterScriptCallback("map_spot_menu_add_property", map_spot_menu_add_property)
+    RegisterScriptCallback("map_spot_menu_property_clicked", map_spot_menu_property_clicked)
+    RegisterScriptCallback("on_map_right_click", on_map_right_click)
+end

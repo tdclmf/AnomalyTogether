@@ -1,0 +1,831 @@
+-- MPMain_Tasks_STOGETHER: the host conducts every peer's dialog and runs the one task chain. A task has no owner: its reward, news and effects belong to whoever closed it.
+
+local COOP_TASKS = ini_file("coop_tasks.ltx")
+local REWARD_DIALOGS = ini_file("coop_rewards.ltx")
+local NOT_REWARDS = utils_data.collect_section(REWARD_DIALOGS, "not_rewards", true)
+local PER_PLAYER_STATUS = utils_data.collect_section(COOP_TASKS, "per_player_status", true)
+local ANY_PLAYER_STATUS = utils_data.collect_section(COOP_TASKS, "any_player_status", true)
+local SCENARIO_OWNER_STATUS = utils_data.collect_section(COOP_TASKS, "scenario_owner_status", true)
+local SHARED_VARS = utils_data.collect_section(COOP_TASKS, "shared_vars", true)
+local SHARED_VAR_SUFFIXES = utils_data.collect_section(COOP_TASKS, "shared_var_suffixes", true)
+local QUEST_ITEMS = utils_data.collect_section(COOP_TASKS, "quest_items", true)
+
+local STORY_TASKS, STORY_DIALOGS = {}, {}
+for task_id in pairs(utils_data.collect_section(COOP_TASKS, "story_hand_ins", true)) do
+    local story = { id = task_id, items = parse_names(COOP_TASKS:r_string_ex(task_id, "items")),
+        done = COOP_TASKS:r_string_ex(task_id, "done"), info = COOP_TASKS:r_string_ex(task_id, "info") }
+    STORY_TASKS[task_id] = story
+    STORY_DIALOGS[COOP_TASKS:r_string_ex(task_id, "dialog")] = story
+end
+
+local SCANNER = "jup_b32_scanner_device"
+local PSY_HELMETS = { bad = "bad_psy_helmet", good = "good_psy_helmet" }
+local TASK_INI = task_manager.task_ini
+
+local OLD_money_news = news_manager.relocate_money
+local OLD_random_money = xr_effects.reward_random_money
+local OLD_send_task = news_manager.send_task
+local OLD_fade_msg = actor_menu.set_fade_msg
+local OLD_give_task = task_manager.CRandomTask.give_task
+local OLD_task_update = task_manager.CRandomTask.update
+local OLD_task_callback = task_manager.task_callback
+local OLD_check_task = task_objects.CGeneralTask.check_task
+local OLD_pick_section = xr_logic.pick_section_from_condlist
+local OLD_story_status = task_status_functor.special_steps_for_lostzone_tasks
+local OLD_Close = ui_inventory.UIInventory.Close
+local OLD_has_item = tasks_recover_item_on_corpse.has_item
+local OLD_chimera_spawn = tasks_chimera_scan.spawn_on_id
+local OLD_measure_start = tasks_measure.start_measurement_hud
+local OLD_measure_close = tasks_measure.close_measurement_hud
+local OLD_setup_companion = xr_effects.setup_companion_task
+local OLD_strformat = strformat
+local OLD_story_take = {
+    monolith_shard = xr_effects.lttz_ll_take_monolith_shard,
+    strelok_pendrive = xr_effects.lttz_ll_take_strelok_pendrive,
+}
+
+local OLD_STATUS = {}
+for name, fn in pairs(task_status_functor) do
+    if type(fn) == "function" then OLD_STATUS[name] = fn end
+end
+
+local steps = {}
+closers = {} -- task id -> the player who closed it, read when the native state change arrives a moment later (and by a mod paying a bonus)
+local closed -- the player whose item closed the task being checked: the result of the check, read and cleared by check_task
+local handed_in -- the player of the dialog step that ran since the last task pass: a task that step finished (by an info it gave) is his, cleared by task_update
+local reward_scope, sharing, differences = 0, false, {}
+local scanner_prompts = {}
+local measuring = {}
+local owners = {} -- task id -> the player who runs its scenario
+
+-- Stock keeps one last_task_id between showing an offer and accepting it.
+local offered_tasks = {}
+
+local function offer_key()
+    local npc = get_speaker()
+    return npc and npc:id()
+end
+
+local function read_dialog_field(_, key)
+    if key == "last_task_id" then return offered_tasks[offer_key()] end
+    return _G[key]
+end
+
+local function write_dialog_field(t, key, value)
+    if key ~= "last_task_id" then return rawset(t, key, value) end
+    local id = offer_key()
+    if id then offered_tasks[id] = value end
+end
+
+-- ENGINE
+
+function begin_step(npc_id, _, fresh)
+    if not IIsHost() then return end
+    steps[#steps + 1] = MPMain_STOGETHER.enter_as(CoopManager:Players()[CoopManager:dialog_submitter()], level.object_by_id(npc_id))
+    if fresh then
+        dialog_manager.disabled_phrases[npc_id] = nil
+        dialog_manager.RandomVal = math.random(1, 3)
+        SendScriptCallback("coop_dialog_started", npc_id)
+    end
+end
+
+function end_step()
+    if not IIsHost() then return end
+    handed_in = db.actor:id()
+    -- the stock check waits up to a second between looks at a task: the next pass must see the one this step finished
+    for _, tsk in pairs(task_manager.get_task_manager().task_info) do tsk.check_time = nil end
+    MPMain_STOGETHER.leave_as(table.remove(steps))
+end
+
+function close_dialog(npc_id)
+    if not IIsHost() then return end
+    SendScriptCallback("actor_on_leave_dialog", npc_id)
+    if GetEvent("used_npc_id") == npc_id then
+        SetEvent("used_npc_id", nil)
+    end
+end
+
+-- SHARED TASK STORAGE
+
+-- a pstor or ctime key; vanilla reward_random_money calls load_var(db.actor, p[1]) with a parsed condlist number: not a key
+function IsSharedVar(key)
+    if type(key) ~= "string" then return false end
+    -- drx_df_: the faction relations (a ceasefire, a warfare war) are the host's table, and its loaded saves read them back from the host's own actor
+    if SHARED_VARS[key] or key:sub(1, 7) == "drx_sl_" or key:sub(1, 7) == "drx_df_" or key:sub(-10) == "_target_id" or TASK_INI:section_exist(key) then return true end
+    for suffix in pairs(SHARED_VAR_SUFFIXES) do
+        if key:sub(-#suffix) == suffix and TASK_INI:section_exist(key:sub(1, -#suffix - 1)) then return true end
+    end
+    return false
+end
+
+-- TASK STATUS
+
+task_item_id = {
+    recover_item_on_corpse_status_functor = function(id) local r = tasks_recover_item_on_corpse.M[id]; return r and r.item_id end,
+    recover_mutant_data_status = function(id) local r = tasks_recover_mutant_data.M[id]; return r and r.item_id end,
+}
+
+-- nil when the task asks for no item
+local function holds_task_item(player, tsk, task_id)
+    local var = load_var(db.actor, task_id)
+    if type(var) ~= "table" then var = {} end
+    local find_id = task_item_id[tsk.status_functor]
+    local id = find_id and find_id(task_id) or var.item_1_id
+    if id then
+        local item = alife_object(id)
+        return item ~= nil and item.parent_id == player:id()
+    end
+    local section = var.item_1_sec or var.stash_type and "drx_sl_quest_item_" .. var.stash_type
+    if section then return player:object(section) ~= nil end
+end
+
+-- the holder of the task's item, else the player nearest its marker, else the host
+local function task_player(tsk, task_id)
+    local players = CoopManager:Players()
+    for _, player in pairs(players) do
+        if holds_task_item(player, tsk, task_id) then return player end
+    end
+    local target = tsk.current_target and alife_object(tsk.current_target)
+    return target and CoopManager:nearest_player_obj(target.position) or db.actor
+end
+
+local function status_of_best_player(old)
+    return function(tsk, task_id)
+        local best = 0
+        for _, player in pairs(CoopManager:Players()) do
+            local probe = { stage = 0 }
+            IRunAs(player, nil, old, probe, task_id)
+            best = math.max(best, probe.stage)
+        end
+        tsk.stage = best
+    end
+end
+
+local function status_of_task_player(old)
+    return function(tsk, task_id)
+        return IRunAs(task_player(tsk, task_id), nil, old, tsk, task_id)
+    end
+end
+
+-- a spot or an item the functor names itself, and no marker to name a player: whichever player meets it moves the stage on, and only every player losing it loses it
+local function status_of_any_player(old)
+    return function(tsk, task_id)
+        local stage, all_lost, verdict = tsk.stage, true
+        for _, player in pairs(CoopManager:Players()) do
+            tsk.stage = stage
+            verdict = IRunAs(player, nil, old, tsk, task_id)
+            if verdict and verdict ~= "fail" or tsk.stage > stage then return verdict end
+            if verdict ~= "fail" and tsk.stage == stage then all_lost = false end
+        end
+        if not all_lost then
+            tsk.stage = stage
+            return
+        end
+        return verdict
+    end
+end
+
+-- a global path from coop_tasks.ltx, or a number
+local function config_value(path)
+    local value = tonumber(path)
+    if value then return value end
+    value = _G
+    for key in path:gmatch("[^.]+") do value = value[key] end
+    return value
+end
+
+-- the living player of `players` inside a circle (center and radius as in coop_tasks.ltx) who is nearest its center
+local function player_within(players, center, radius)
+    center, radius = config_value(center), config_value(radius)
+    local found, nearest = nil, radius
+    for _, player in pairs(players) do
+        local distance = player:position():distance_to(center)
+        if player:alive() and distance <= nearest then found, nearest = player, distance end
+    end
+    return found
+end
+
+-- the scenario copies one player and pulls him back when he strays, so one player runs it: whoever starts it (stage 0 is open to all),
+-- and after him the player nearest its marker if he dies or leaves. The others are neither pulled in nor left out of the task.
+-- With an area in `section`, the player at the trigger of the stage moves it on (players apart each carry their own part, together they share it),
+-- and an owner who strayed out of the area hands over to a player inside, so the stray is not pulled back into it.
+local function status_of_scenario_owner(old, section)
+    return function(tsk, task_id)
+        local players = CoopManager:Players()
+        if tsk.stage > 0 then
+            local owner = players[owners[task_id]]
+            if not (owner and owner:alive()) then owner = task_player(tsk, task_id) end
+            if section then
+                local trigger = COOP_TASKS:r_string_ex(section, "trigger_" .. tsk.stage)
+                local spot = trigger and parse_names(trigger)
+                if spot and not player_within({ owner }, spot[1], spot[2]) then
+                    owner = player_within(players, spot[1], spot[2]) or owner
+                end
+                local center, radius = COOP_TASKS:r_string_ex(section, "center"), COOP_TASKS:r_string_ex(section, "radius")
+                if not player_within({ owner }, center, radius) then
+                    owner = player_within(players, center, radius) or owner
+                end
+            end
+            owners[task_id] = owner:id()
+            return IRunAs(owner, nil, old, tsk, task_id)
+        end
+        for id, player in pairs(players) do
+            local verdict = IRunAs(player, nil, old, tsk, task_id)
+            if tsk.stage > 0 or verdict then
+                owners[task_id] = id
+                return verdict
+            end
+        end
+    end
+end
+
+-- the title, text and marker of the artefact errand read the actor in the pack of which the artefact lies: they are asked as the player who carries it
+local function as_artefact_holder(old)
+    return function(...)
+        for i = 16, 23 do
+            if has_alife_info(dialogs_zaton.zat_b29_infop_bring_table[i]) then
+                for _, player in pairs(CoopManager:Players()) do
+                    if player:object(dialogs_zaton.zat_b29_af_table[i]) then
+                        return IRunAs(player, nil, old, ...)
+                    end
+                end
+                break
+            end
+        end
+        return old(...)
+    end
+end
+
+local function story_status(tsk, task_id)
+    local story = STORY_TASKS[task_id]
+    if not story then return OLD_story_status(tsk, task_id) end
+    if story.done and has_alife_info(story.done) then
+        tsk.stage = 2
+        return
+    end
+    for _, player in pairs(CoopManager:Players()) do
+        for _, section in ipairs(story.items) do
+            if player:object(section) then return IRunAs(player, nil, OLD_story_status, tsk, task_id) end
+        end
+    end
+    tsk.stage = 0
+end
+
+local function can_submit(tsk, task_id)
+    if PER_PLAYER_STATUS[tsk.status_functor] then
+        local probe = { stage = 0 }
+        OLD_STATUS[tsk.status_functor](probe, task_id)
+        return probe.stage == (TASK_INI:r_float_ex(task_id, "stage_complete") or 255)
+    end
+    return holds_task_item(db.actor, tsk, task_id) ~= false
+end
+
+-- an info or a world condition is true for every player, so only a branch on an item says who closed the task
+local function asks_for_item(condition)
+    for _, check in ipairs(condition[2] or {}) do
+        if check[1] == "actor_has_item" then return true end
+    end
+end
+
+-- a task's own condlists ask whether any living player meets them, one whole branch per player
+local function pick_section(actor, npc, conditions)
+    if not conditions then return OLD_pick_section(actor, npc, conditions) end
+    for _, condition in ipairs(conditions) do
+        for _, player in pairs(CoopManager:Players()) do
+            local result = player:alive() and IRunAs(player, nil, OLD_pick_section, player, player, { condition })
+            if result == "complete" and asks_for_item(condition) then closed = player:id() end
+            if result then return result end
+        end
+    end
+end
+
+local function check_task(self, ...)
+    closed = nil
+    local checked = self.check_time
+    -- the first check of a task finds the marker its status functor sets a moment after the task is made (the constructor reads it empty): that is no update, the "new" card has just said it
+    local quiet = self.dont_send_update_news
+    local settling = not self.settled
+    if settling then self.dont_send_update_news = true end
+    OLD_check_task(self, ...)
+    if settling then
+        self.dont_send_update_news = quiet
+        self.settled = self.check_time ~= checked
+    end
+    if closed then closers[self.id] = closed end
+    closed = nil
+    if self.last_check_task and not closers[self.id] then closers[self.id] = handed_in or task_player(self, self.id):id() end
+    -- stock sets the text only when it changes, and a task read from a save holds the host's text without the string ids
+    if self.t and self.check_time ~= checked then
+        if self.current_title then self.t:set_title(game.translate_string(self.current_title)) end
+        if self.current_descr then self.t:set_description(game.translate_string(self.current_descr)) end
+    end
+end
+
+-- REWARDS: one host option, reward_mode. "split" (default): the money is divided, items stay the recipient's, rank, reputation and statistics go to everyone. "all": everyone gets everything in full. "single": the recipient alone gets everything. Raid into the Dark keeps its own reward_split (GRA overlay).
+
+local function begin_reward() reward_scope = reward_scope + 1 end
+
+local function end_reward()
+    reward_scope = reward_scope - 1
+    if reward_scope == 0 then
+        sharing = false
+        for id, difference in pairs(differences) do CoopManager:Players()[id]:give_money(-difference) end
+        differences = {}
+    end
+end
+
+-- also for a mod's own payout: money announced inside follows the reward mode
+function in_reward(fn, ...)
+    return pcall_with_restore(begin_reward, end_reward, nil, nil, fn, ...)
+end
+
+local function reward_mode()
+    if reward_scope == 0 or sharing then return end
+    local mode = ui_options.get("anomaly_together/at_game/reward_mode")
+    if mode ~= "single" then return mode end
+end
+
+local function other_players()
+    local others = {}
+    for id, player in pairs(CoopManager:Players()) do
+        if id ~= db.actor:id() and player:alive() then others[#others + 1] = player end
+    end
+    return others
+end
+
+-- increment_statistic calls increment_rank itself, so a handout running for everyone must not share again
+local function share(module, name, items)
+    local original = module[name]
+    module[name] = function(...)
+        local mode = reward_mode()
+        if not mode or mode == "split" and items then return original(...) end
+        sharing = true
+        local result = original(...)
+        for _, player in ipairs(other_players()) do IRunAs(player, nil, original, ...) end
+        sharing = false
+        return result
+    end
+end
+
+-- stock pays the recipient the whole sum and announces it here, the barrier defense only afterwards: the recipient's difference comes off when the reward ends
+local function money_news(actor, kind, amount)
+    local mode = kind == "in" and reward_mode()
+    if not mode then return OLD_money_news(actor, kind, amount) end
+    local others = other_players()
+    local part = mode == "all" and amount or math.floor(amount / (#others + 1))
+    -- the roubles that do not divide go one each to the recipient first, then to the others
+    local extra = mode ~= "all" and amount - part * (#others + 1) or 0
+    for i, player in ipairs(others) do
+        local paid = part + (i < extra and 1 or 0)
+        player:give_money(paid)
+        IRunAs(player, nil, OLD_money_news, player, kind, paid)
+    end
+    part = part + (extra > 0 and 1 or 0)
+    differences[db.actor:id()] = (differences[db.actor:id()] or 0) + amount - part
+    OLD_money_news(db.actor, kind, part)
+    return part
+end
+
+local function mark_reward_dialogs(module)
+    local provider = _G[module]
+    if not provider then return end
+    local named = utils_data.collect_section(REWARD_DIALOGS, module, true)
+    for name, fn in pairs(provider) do
+        if type(fn) == "function" and not NOT_REWARDS[name] and (named[name] or name:find("re[wv]ard")) then
+            provider[name] = function(...) return in_reward(fn, ...) end
+        end
+    end
+end
+
+local function task_callback(tsk, state)
+    local task_id = tsk:get_id()
+    local player = CoopManager:Players()[closers[task_id]]
+    closers[task_id] = nil
+    return in_reward(IRunAs, player or db.actor, nil, OLD_task_callback, tsk, state)
+end
+
+-- STORY HAND-INS: modxml_coop_item_tasks_STOGETHER names these in the dialogs. has_info is shared, so it proves nothing about who holds the item.
+
+function story_item_gate(first_speaker, second_speaker, dialog_id)
+    for _, section in ipairs(STORY_DIALOGS[dialog_id].items) do
+        if db.actor:object(section) then return true end
+    end
+    return false
+end
+
+function finish_story_item(first_speaker, second_speaker, dialog_id)
+    if not IIsHost() then return end
+    local story = STORY_DIALOGS[dialog_id]
+    closers[story.id] = db.actor:id()
+    give_info(story.info)
+end
+
+-- the stock take handler of itms_manager runs for the host's own player only: whoever takes the case from the Agroprom underground springs the ambush
+local function story_item_taken(_, item)
+    if item:section() ~= "main_story_1_quest_case" or has_alife_info("agr_u_bloodsucker_on_case") then return end
+    give_info("agr_u_bloodsucker_on_case")
+    xr_effects.create_squad(nil, nil, { "agr_u_bloodsucker_3_squad", "agr_u_bloodsucker" })
+end
+
+-- NEWS
+
+-- one card per player per event: a new or completed task reaches a peer from its own task callback (the snapshot), every other card is sent from here
+local SENT_TO_PEERS = { updated = true, fail = true, reversed = true }
+
+local function host_task_news(actor, kind, tsk)
+    if SENT_TO_PEERS[kind] then
+        for id, player in pairs(CoopManager:Players()) do
+            if id ~= 0 then IRunAs(player, nil, OLD_send_task, player, kind, tsk) end
+        end
+    end
+    local host = level.object_by_id(0)
+    return IRunAs(host, nil, OLD_send_task, host, kind, tsk)
+end
+
+function OnFadeMsg(data)
+    if IIsHost() then return end
+    OLD_fade_msg(data.msg, data.sec, data.color, data.sound)
+end
+
+-- MEASUREMENT: the detector's display and its timer run on the machine of the player measuring
+
+function OnMeasureHud(data)
+    if data.task then OLD_measure_start(data.task) else OLD_measure_close() end
+end
+
+local function start_measure_hud(task_id)
+    measuring[db.actor:id()] = true
+    IRpcToActor(db.actor, "MPMain_Tasks_STOGETHER", "OnMeasureHud", ISerialize({ task = task_id }))
+end
+
+-- the provider closes the display on every status check of a stage that has none
+local function close_measure_hud()
+    if not measuring[db.actor:id()] then return end
+    measuring[db.actor:id()] = nil
+    IRpcToActor(db.actor, "MPMain_Tasks_STOGETHER", "OnMeasureHud", ISerialize({}))
+end
+
+-- SCANNER: the prompt belongs to whoever stands at the anomaly with the device
+
+local function scanner_target(actor, task_id)
+    local name = load_var(actor, task_id)
+    if name == "zat_b56_anomal_zone" then name = "zaton_b56_anomal_zone" end
+    local anomaly = db.anomaly_by_name[name]
+    local target = anomaly and anomaly.object
+    return target and heli_alife.distance_2d_sqr(actor:position(), target:position()) <= 25 and target
+end
+
+local function scanner_task_at(actor)
+    if not actor:object(SCANNER) then return end
+    for id, tsk in pairs(task_manager.get_task_manager().task_info) do
+        if tsk.status_functor == "anomaly_scanner_task_status" and tsk.stage ~= 3 then
+            local target = scanner_target(actor, id)
+            if target then return id, target end
+        end
+    end
+end
+
+local function scanner_status(tsk, task_id)
+    if tsk.stage == 3 then return end
+    local stage = 0
+    for _, player in pairs(CoopManager:Players()) do
+        if player:object(SCANNER) then stage = math.max(stage, scanner_target(player, task_id) and 2 or 1) end
+    end
+    if stage == 2 then give_info("jup_b32_scanner_can_place")
+    elseif tsk.stage == 2 then disable_info("jup_b32_scanner_can_place") end
+    tsk.stage = stage
+end
+
+local function task_update(self, ...)
+    local result = OLD_task_update(self, ...)
+    handed_in = nil
+    for id, player in pairs(CoopManager:Players()) do
+        local show = scanner_task_at(player) ~= nil
+        if scanner_prompts[id] ~= show then
+            scanner_prompts[id] = show
+            IRpcToActor(player, "MPMain_Tasks_STOGETHER", "OnScannerPrompt", tostring(show))
+        end
+    end
+    return result
+end
+
+local function stop_scanner_prompt()
+    if game.active_tutorial_name() == "jup_b32_scanner" then game.stop_tutorial() end
+end
+
+function OnScannerPrompt(show)
+    if not show then stop_scanner_prompt()
+    elseif not game.has_active_tutorial() then game.start_tutorial("jup_b32_scanner") end
+end
+
+function OnRequestScannerPlacement()
+    if not IIsHost() then return end
+    local actor = CoopManager:RpcSender()
+    local id, target = scanner_task_at(actor)
+    if not id then return end
+    local position, vertex, graph = target:position(), target:level_vertex_id(), target:game_vertex_id()
+    for index = 1, 5 do
+        local zone = db.zone_by_name["jup_b32_sr_scanner_place_" .. index]
+        if zone and zone:inside(actor:position()) and not has_alife_info("jup_b32_scanner_" .. index .. "_placed") then
+            local path = patrol("jup_b32_scanner_place_" .. index)
+            position, vertex, graph = path:point(0), path:level_vertex_id(0), path:game_vertex_id(0)
+            give_info("jup_b32_scanner_" .. index .. "_placed")
+            break
+        end
+    end
+    alife_create("jup_b32_ph_scanner", position, vertex, graph)
+    alife_release_id(actor:object(SCANNER):id())
+    task_manager.get_task_manager().task_info[id].stage = 3
+    disable_info("jup_b32_scanner_can_place")
+    give_info("jup_b32_tutorial_done")
+end
+
+local function place_scanner()
+    if IIsHost() then OnRequestScannerPlacement()
+    else OnICustomScriptAction("MPMain_Tasks_STOGETHER", "OnRequestScannerPlacement", "", true, 0) end
+end
+
+-- PSY HELMET: whoever buys it, everyone gets the same tier once
+
+local function fit_helmet(player, tier)
+    for other, section in pairs(PSY_HELMETS) do
+        local item = player:object(section)
+        if other ~= tier and item then alife_release_id(item:id()) end
+    end
+    if tier ~= "none" and not player:object(PSY_HELMETS[tier]) then
+        alife_create_item(PSY_HELMETS[tier], player)
+    end
+end
+
+local function fit_everyone(tier)
+    local state = alife_storage_manager.get_state()
+    state.psi_helmet = state.psi_helmet or { issued = {} }
+    state.psi_helmet.tier = tier
+    for id, player in pairs(CoopManager:Players()) do
+        state.psi_helmet.issued[id] = tier
+        -- the stock dialog has just handed the buyer theirs, and a new item is not in the inventory until the next frame
+        if id ~= db.actor:id() then fit_helmet(player, tier) end
+    end
+end
+
+function arrive_actor(player)
+    if not IIsHost() then return end
+    local helmet = alife_storage_manager.get_state().psi_helmet
+    if helmet and helmet.issued[player:id()] ~= helmet.tier then
+        helmet.issued[player:id()] = helmet.tier
+        fit_helmet(player, helmet.tier)
+    end
+end
+
+-- GIVING A TASK
+
+-- the escort is a new squad of the section in p[1] (no story id); it follows the player who took the task
+local function setup_companion_task(actor, npc, p)
+    local before = {}
+    for id in pairs(axr_companions.companion_squads) do before[id] = true end
+    OLD_setup_companion(actor, npc, p)
+    for id in pairs(axr_companions.companion_squads) do
+        if not before[id] then MPMain_Sim_STOGETHER.SetFollowAnchor(db.actor:id(), id, true) end
+    end
+end
+
+local function give_task(self, task_id, task_giver_id)
+    local current = self.task_info[task_id]
+    if current and current.t then return end
+    closers[task_id] = nil
+    OLD_give_task(self, task_id, task_giver_id)
+    -- the stock new-task message of a storyline task was shown here by the stock call: the peers get it as well
+    local tsk = self.task_info[task_id]
+    if tsk and tsk.storyline and tsk.current_title then
+        local msg = game.translate_string("general_new_task") .. " " .. game.translate_string(tsk.current_title)
+        OnICustomScriptAction("MPMain_Tasks_STOGETHER", "OnFadeMsg", ISerialize({ msg = msg, sec = 5, sound = "interface\\horror_notify_02" }), false, 0)
+    end
+    -- a provider hands out its package on its first status check, which must be the taker's and not the next pass's
+    local first_check = tsk and not PER_PLAYER_STATUS[tsk.status_functor] and OLD_STATUS[tsk.status_functor]
+    if first_check then first_check(tsk, task_id) end
+end
+
+local function on_player_left(id)
+    scanner_prompts[id], measuring[id] = nil, nil
+    local held = {}
+    alife():iterate_objects(function(se)
+        if se.parent_id == id and QUEST_ITEMS[se:section_name()] then held[#held + 1] = se end
+    end)
+    for _, se in ipairs(held) do
+        alife_create_item(se:section_name(), level.object_by_id(0))
+        alife_release(se)
+    end
+end
+
+local function on_net_destroy()
+    stop_scanner_prompt()
+    offered_tasks = {}
+    closers, scanner_prompts, measuring, owners = {}, {}, {}, {}
+end
+
+-- the giver's dialog lists a task as finished only for a speaker who can hand it in; a task waiting to repeat has no t, and its provider's data is gone
+-- the giver's dialog lists a task as finished only for a speaker who can hand it in: the listing functions see the tasks they cannot hand in at stage -1
+local function listing_env(env)
+    local view = setmetatable({}, { __index = function(_, task_id)
+        local tsk = task_manager.get_task_manager().task_info[task_id]
+        if tsk and tsk.t and not can_submit(tsk, task_id) then return setmetatable({ stage = -1 }, { __index = tsk }) end
+        return tsk
+    end })
+    local proxy = setmetatable({
+        get_task_manager = function() return setmetatable({ task_info = view }, { __index = task_manager.get_task_manager() }) end,
+    }, { __index = task_manager })
+    return setmetatable({ task_manager = proxy }, { __index = env, __newindex = env })
+end
+
+-- a shared text whose host translation has no hole (a Russian title without %s) carries the arguments of the call, so a peer fills the holes of its own language
+local function strformat_with_arguments(text, ...)
+    local result = OLD_strformat(text, ...)
+    if type(result) ~= "string" or result:byte(1) ~= 1 or result:byte(-1) ~= 4 then return result end
+    local template_end = result:find("\2", 1, true)
+    if not template_end or result:byte(template_end + 1) ~= 3 then return result end
+    local args = {}
+    for i = 1, select("#", ...) do args[i] = "\8" .. tostring((select(i, ...))) end
+    return result:sub(1, template_end) .. table.concat(args) .. result:sub(template_end + 1)
+end
+
+-- The tasks write their news and details in a time event of their own, after the task is made. The text is for every player, so the event runs
+-- with the string ids kept and each player reads it in their own language. The modules are named by the caller.
+-- A module may already have a timer of its own, which someone put there to see these events: that one stays in the chain.
+local function share_time_events(own)
+    return function(event, action, delay, fn, ...)
+        return (own or CreateTimeEvent)(event, action, delay, function(...) return ISharedText(fn, ...) end, ...)
+    end
+end
+
+function ShareTimeEvents(names)
+    for _, name in ipairs(names) do
+        local module = _G[name]
+        if module then module.CreateTimeEvent = share_time_events(rawget(module, "CreateTimeEvent")) end
+    end
+end
+
+local measure_by_player
+
+-- the measuring device is online a moment after it is given, and the stock check fails a task whose device it cannot find
+local function measure_task(tsk, task_id)
+    local var = load_var(db.actor, task_id)
+    local id = var and var.item_1_id
+    local device = id and alife_object(id)
+    if device and IsPlayer(device.parent_id) and not level.object_by_id(id) then return end
+    return measure_by_player(tsk, task_id)
+end
+
+function Patch()
+    RegisterScriptCallback("actor_on_net_destroy", on_net_destroy)
+    xr_effects.jup_b32_place_scanner = place_scanner
+    if not IIsHost() then return end
+
+    setmetatable(dialogs, { __index = read_dialog_field, __newindex = write_dialog_field })
+    RegisterScriptCallback("actor_on_leave_dialog", function(id) if id then offered_tasks[id] = nil end end)
+    RegisterScriptCallback("coop_player_left", on_player_left)
+    RegisterScriptCallback("coop_actor_on_item_take", story_item_taken)
+
+    -- stock load_var answers a nil object with its default
+    for _, name in ipairs({ "save_var", "load_var", "save_ctime", "load_ctime" }) do
+        local old = _G[name]
+        _G[name] = function(obj, key, ...)
+            if obj and IsPlayer(obj:id()) and IsSharedVar(key) then obj = level.object_by_id(0) end
+            return old(obj, key, ...)
+        end
+    end
+
+    -- the task chain
+    for name, old in pairs(OLD_STATUS) do
+        task_status_functor[name] = PER_PLAYER_STATUS[name] and status_of_best_player(old)
+            or ANY_PLAYER_STATUS[name] and status_of_any_player(old)
+            or SCENARIO_OWNER_STATUS[name] and status_of_scenario_owner(old, COOP_TASKS:section_exist(name) and name)
+            or status_of_task_player(old)
+    end
+    measure_by_player = task_status_functor.measure_task -- with the per player wrapper above
+    task_status_functor.measure_task = measure_task
+    for _, name in ipairs({ "zat_b29_adv_title", "zat_b29_adv_descr", "zat_b29_adv_target" }) do
+        task_functor[name] = as_artefact_holder(task_functor[name])
+    end
+    -- the stash item the marker follows is in a player's pack, and the stock functor looks in the host's
+    local OLD_stash_target = task_functor.drx_sl_quest_item_task_target
+    task_functor.drx_sl_quest_item_task_target = function(task_id, field, p, tsk)
+        return IRunAs(task_player(tsk, task_id), nil, OLD_stash_target, task_id, field, p, tsk)
+    end
+    -- the item the fate task names by id counts in any player's pack
+    tasks_fate.utils_item = setmetatable({
+        has_item_by_id = function(_, id, section)
+            local item = id and level.object_by_id(id)
+            local holder = item and item:parent()
+            return holder ~= nil and CoopManager:Players()[holder:id()] ~= nil and (not section or section == item:section())
+        end,
+    }, { __index = utils_item })
+    task_status_functor.special_steps_for_lostzone_tasks = story_status
+    task_status_functor.anomaly_scanner_task_status = scanner_status
+    for section, old in pairs(OLD_story_take) do
+        xr_effects["lttz_ll_take_" .. section] = function(...)
+            if db.actor:object(section) then return old(...) end
+            for _, player in pairs(CoopManager:Players()) do
+                if player:object(section) then return IRunAs(player, nil, old, ...) end
+            end
+        end
+    end
+    -- the condlists of a task check, and of its title and marker, and nothing else of those modules, are asked of every player
+    for _, fn in ipairs({ OLD_check_task, task_functor.condlist, task_functor.target_condlist }) do
+        local env = getfenv(fn)
+        setfenv(fn, setmetatable({ xr_logic = setmetatable({ pick_section_from_condlist = pick_section }, { __index = xr_logic }) },
+            { __index = env, __newindex = env }))
+    end
+    ShareTimeEvents({
+        "tasks_agent_rescue", "tasks_assault", "tasks_bounty", "tasks_chimera_scan", "tasks_defense", "tasks_delivery", "tasks_dominance",
+        "tasks_fate", "tasks_fetch", "tasks_measure", "tasks_recover_item_on_corpse", "tasks_stash",
+    })
+    -- a task's title, description and news are for every player: they keep the string ids
+    _G.strformat = strformat_with_arguments
+    task_objects.CGeneralTask.check_task = function(...) return ISharedText(check_task, ...) end
+    task_manager.CRandomTask.give_task = function(...) return ISharedText(give_task, ...) end
+    xr_effects.setup_companion_task = setup_companion_task
+    task_manager.CRandomTask.update = task_update
+    task_manager.task_callback = task_callback
+    for _, name in ipairs({ "set_task_completed", "set_task_failed", "set_task_cancelled" }) do
+        local old = task_manager.CRandomTask[name]
+        task_manager.CRandomTask[name] = function(self, task_id)
+            closers[task_id] = db.actor:id()
+            return old(self, task_id)
+        end
+    end
+    for _, name in ipairs({ "generate_finished_tasks", "get_first_finished_task", "drx_sl_get_finished_task", "drx_sl_get_finished_cf_task" }) do
+        setfenv(axr_task_manager[name], listing_env(getfenv(axr_task_manager[name])))
+    end
+    news_manager.send_task = host_task_news
+
+    -- rewards
+    news_manager.relocate_money = money_news
+    share(game_statistics, "increment_statistic")
+    share(game_statistics, "increment_rank")
+    share(game_statistics, "increment_reputation")
+    share(xr_effects, "reward_item", true)
+    share(xr_effects, "devushka_quest_one_reward", true)
+    share(itms_manager, "relocate_item_to_actor", true)
+    -- the barrier defense creates its items by hand, so for "every player" it runs whole for each
+    share(tasks_defense, "barrier_defense_monolith_complete", true)
+    share(tasks_defense, "barrier_defense_zombie_complete", true)
+    -- a fetch task pays from a timer, a second after the task callback has returned
+    xr_effects.reward_random_money = function(...) return in_reward(OLD_random_money, ...) end
+    REWARD_DIALOGS:section_for_each(mark_reward_dialogs)
+    local files = getFS():file_list_open_ex("$game_scripts$", bit_or(FS.FS_ListFiles, FS.FS_RootOnly), "dialogs*.script")
+    for i = 0, files:Size() - 1 do
+        local name = files:GetAt(i):NameShort():sub(1, -8):lower()
+        if not REWARD_DIALOGS:section_exist(name) then mark_reward_dialogs(name) end
+    end
+
+    -- providers that read the literal id 0 or the one actor
+    tasks_recover_item_on_corpse.has_item = function(id, owner) return OLD_has_item(id, owner or AC_ID) end
+    tasks_chimera_scan.spawn_on_id = function(section, id)
+        if section == "chimera_scan_device" and id == 0 then id = AC_ID end
+        return OLD_chimera_spawn(section, id)
+    end
+    tasks_measure.start_measurement_hud = start_measure_hud
+    tasks_measure.close_measurement_hud = close_measure_hud
+    -- stock keeps the talking npc's delivery task in one variable, and several players talk at once
+    for _, name in ipairs({ "actor_has_package", "complete_simulation_task", "st_simulation_task_stext_0", "st_simulation_task_stext_1" }) do
+        local old = dialogs[name]
+        dialogs[name] = function(...)
+            dialogs.check_delivery_task_npc(db.actor, mob_trade.GetTalkingNpc())
+            return old(...)
+        end
+    end
+    -- the hand-in only marks the task, which closes on its next update; until then the list of topics would still offer it, and a second click says it again
+    local has_package = dialogs.actor_has_package
+    dialogs.actor_has_package = function(...)
+        local has = has_package(...)
+        local task = task_manager.get_task_manager().task_info[tasks_delivery.delivery_task_id]
+        return has and not (task and task.forced_status)
+    end
+
+    -- the Top Ten quest may only target NPCs, and its eligibility test is about the speaker
+    tasks_top_10.actor_is_not_top_10 = function()
+        pda.calculate_rankings()
+        local ranking = pda.get_coc_ranking_list()
+        for i = 1, 10 do if ranking[i] == db.actor:id() then return false end end
+        return true
+    end
+    tasks_top_10.pda = setmetatable({ get_coc_ranking_list = function()
+        local ranking, players = {}, CoopManager:Players()
+        for _, id in ipairs(pda.get_coc_ranking_list()) do
+            if not players[id] then ranking[#ranking + 1] = id end
+        end
+        return ranking
+    end }, { __index = pda })
+    for name, tier in pairs({ give_player_bad_psi_helmet = "bad", upgrade_player_bad_psi_helmet = "none", give_player_good_psi_helmet = "good" }) do
+        local old = dialogs_yantar[name]
+        dialogs_yantar[name] = function(...)
+            old(...)
+            fit_everyone(tier)
+        end
+    end
+
+    -- a peer's trade or loot action must not close the UI the host player has open
+    ui_inventory.UIInventory.Close = function(self, ...)
+        if #steps == 0 then return OLD_Close(self, ...) end
+    end
+end

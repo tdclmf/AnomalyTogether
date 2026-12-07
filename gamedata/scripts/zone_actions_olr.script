@@ -1,0 +1,117 @@
+-- IS-owned additions. Native idle timing, channels and callbacks stay in charge.
+local allowed={stalker=true,dolg=true,ecolog=true,csky=true}
+local hooks={}
+local registered={}
+local next_install=0
+
+local function enabled()
+    local value=zone_actions.option("npc_olr_everyday")
+    return value==nil or value==true
+end
+
+function psy_health()
+    local module=rawget(_G,"arszi_psy")
+    local value
+    if module and type(module.get_psy_health)=="function" then
+        local ok,result=pcall(module.get_psy_health)
+        if not ok then return nil end
+        value=result
+    elseif db.actor then
+        value=db.actor.psy_health
+    end
+    if type(value)=="number" and value==value and value>=0 and value<=1 then return value end
+end
+
+local function extra_theme(base,npc)
+    local npc_id=npc:id()
+    local entry=registered[npc_id]
+    if entry and entry.object==npc and entry.base==base
+        and entry.native_id==base.npc[npc_id].id then return entry.proxy end
+    local proxy=setmetatable({prefix=false,path="zone_actions_olr\\everyday_",
+        npc={},sound_path={}}, {__index=function(_,key)
+            if key=="played_id" or key=="pda_snd_obj" then return nil end
+            return base[key]
+        end})
+    -- The original initializer restores the NPC prefix and registers a separate
+    -- native sound group. Never replace or append to another mod's sound group.
+    local prefix=npc:sound_prefix()
+    -- A failed registration is not retried on every idle request.
+    registered[npc_id]={object=npc,base=base,native_id=base.npc[npc_id].id}
+    local ok,err=pcall(base.init_npc,proxy,npc)
+    if npc:sound_prefix()~=prefix then npc:sound_prefix(prefix) end
+    if not ok or not proxy.npc[npc_id] or proxy.npc[npc_id].max~=8 then
+        printf("[ZoneActions] OLR idle registration unavailable for NPC %s",tostring(npc_id))
+        return nil
+    end
+    registered[npc_id]={object=npc,base=base,native_id=base.npc[npc_id].id,proxy=proxy}
+    return proxy
+end
+
+local function play_idle(base,original,npc_id,...)
+    local storage=db.storage and db.storage[npc_id]
+    local npc=storage and storage.object
+    local native=base.npc and base.npc[npc_id]
+    if not enabled() or not npc or not native or type(native.max)~="number"
+        or base.path~="states\\idle\\idle_" or base.shuffle~="rnd"
+        or not npc:alive() or npc:best_enemy() or npc:is_talking()
+        or npc:active_sound_count()>0
+        or not allowed[zone_actions_factions.normalize(npc:character_community())]
+        or (base.group_snd and base.can_play_group_sound==false)
+        or sound_theme.can_play_sound[npc_id]==false
+        or (base.played_time and time_global()-base.played_time<(base.idle_time or 0)) then
+        return original(base,npc_id,...)
+    end
+    local native_count=native.max+1
+    if native_count<1 or math.random(1,native_count+9)<=native_count then
+        return original(base,npc_id,...)
+    end
+    local proxy=extra_theme(base,npc)
+    if not proxy then return original(base,npc_id,...) end
+    proxy.can_play_group_sound=base.can_play_group_sound
+    proxy.played_time=base.played_time
+    proxy.idle_time=base.idle_time
+    -- Preserve the base theme's last native index. The separate group tracks
+    -- its own last addition and uses the same native random-selection method.
+    local result=original(proxy,npc_id,...)
+    if result then
+        base.can_play_group_sound=proxy.can_play_group_sound
+        base.played_time=proxy.played_time
+    end
+    return result
+end
+
+function update()
+    local now=time_global()
+    if now<next_install then return end
+    next_install=now+2000
+    local module=rawget(_G,"sound_theme")
+    if not module or type(module.theme)~="table" then return end
+    for _,name in ipairs({"state","wait"}) do
+        local theme=module.theme[name]
+        if theme and not hooks[theme] and type(theme.play)=="function"
+            and type(theme.init_npc)=="function" and module.can_play_sound then
+            local original=theme.play
+            local hook={active=true,theme=theme,original=original}
+            hook.wrapper=function(self,npc_id,...)
+                if hook.active then return play_idle(self,original,npc_id,...) end
+                return original(self,npc_id,...)
+            end
+            hooks[theme]=hook
+            theme.play=hook.wrapper
+        end
+    end
+    for id,entry in pairs(registered) do
+        if not db.storage or not db.storage[id] or db.storage[id].object~=entry.object then registered[id]=nil end
+    end
+end
+
+function reset()
+    for theme,hook in pairs(hooks) do
+        hook.active=false
+        if theme.play==hook.wrapper then theme.play=hook.original end
+    end
+    hooks={}
+    next_install=0
+    -- Keep registrations for still-live objects across saves; native groups
+    -- belong to those objects and must not be added repeatedly after a save.
+end

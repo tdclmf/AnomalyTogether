@@ -1,0 +1,41 @@
+-- Only the item hand-in dialogs need personal inventory conditions: their stock has_info checks are shared in co-op and prove nothing about who owns the item.
+
+local COOP_TASKS = ini_file("coop_tasks.ltx")
+local GATE = "MPMain_Tasks_STOGETHER.story_item_gate"
+
+local function add_gate(xml, node)
+    for _, child in ipairs(node.kids or {}) do
+        if xml:getElementName(child) == "precondition" and xml:getText(child) == GATE then return end
+    end
+    xml:insertFromXMLString("<precondition>" .. GATE .. "</precondition>", node)
+end
+
+local function gate_story_dialog(xml, task_id)
+    local dialog = xml:query("dialog[id=" .. COOP_TASKS:r_string_ex(task_id, "dialog") .. "]")[1]
+    if not dialog then return end
+    add_gate(xml, dialog)
+    -- Recheck at phrase selection too: an item can be transferred or dropped after the dialog list was built.
+    -- An item consumed early in the talk checks the entry only; later conversation remains available without it.
+    local query = COOP_TASKS:r_bool_ex(task_id, "entry_only", false) and "phrase[id=0]" or "phrase"
+    for _, phrase in ipairs(xml:query(query, dialog)) do add_gate(xml, phrase) end
+    local info = COOP_TASKS:r_string_ex(task_id, "info")
+    if not info then return end
+    for _, node in ipairs(xml:query("give_info", dialog)) do
+        if xml:getText(node) == info then
+            -- XML info is transferred before actions by PhraseScript; a preceding action node alone would not latch in time.
+            xml:insertFromXMLString("<action>MPMain_Tasks_STOGETHER.finish_story_item</action>", node.parent, xml:getElementPosition(node))
+            xml:removeElement(node)
+        end
+    end
+end
+
+local function on_xml_read_dialogs(file, xml)
+    for i = 0, COOP_TASKS:line_count("story_hand_ins") - 1 do
+        local _, task_id = COOP_TASKS:r_line("story_hand_ins", i, "", "")
+        if COOP_TASKS:r_string_ex(task_id, "dialog_file") == file then gate_story_dialog(xml, task_id) end
+    end
+end
+
+function on_xml_read()
+    RegisterScriptCallback("on_xml_read", on_xml_read_dialogs)
+end

@@ -1,0 +1,311 @@
+-- Updates: the version line and notice of the main menu, the Updates options page, and the offer to install the host's build.
+
+local OPTIONS_PATH = "anomaly_together/at_update"
+
+local function translate(id, ...)
+    return string.format(game.translate_string(id), ...)
+end
+
+-- the options page keeps a changed channel until Accept, and its buttons act on the shown one
+local function channel(owner)
+    if owner.GetOption then
+        return owner:GetCurrentValue(OPTIONS_PATH, "channel", owner:GetOption(OPTIONS_PATH .. "/channel"))
+    end
+    return get_console_cmd(0, "at_update_channel")
+end
+
+local function enabled(command)
+    return tonumber(get_console_cmd(0, command)) == 1
+end
+
+local function development()
+    return at_update.build_id() == "dev"
+end
+
+local function megabytes(bytes)
+    return string.format("%.1f", (tonumber(bytes) or 0) / 1048576)
+end
+
+function VersionLine(menu)
+    if development() then
+        return game.translate_string("st_at_update_version_dev")
+    end
+    return translate("st_at_update_version_line", at_update.version(), game.translate_string("st_at_update_channel_" .. channel(menu)))
+end
+
+-- DIALOGS
+
+local function show(owner, kind, text, on_yes)
+    if not owner.at_update_box then
+        owner.at_update_box = CUIMessageBoxEx()
+        owner:Register(owner.at_update_box, "at_update_box")
+        local function answer(self)
+            local action = self.at_update_yes
+            self.at_update_yes = nil
+            if action then
+                action()
+            end
+        end
+        owner:AddCallback("at_update_box", ui_events.MESSAGE_BOX_YES_CLICKED, answer, owner)
+        owner:AddCallback("at_update_box", ui_events.MESSAGE_BOX_OK_CLICKED, answer, owner)
+    end
+    owner.at_update_box:HideDialog()
+    owner.at_update_yes = on_yes
+    owner.at_update_box:InitMessageBox(kind)
+    owner.at_update_box:SetText(text)
+    owner.at_update_box:ShowDialog(true)
+end
+
+local function install(owner, arguments)
+    if level.present() then
+        return show(owner, "message_box_ok", game.translate_string("st_at_update_in_session"))
+    end
+    if at_update.install(arguments) then
+        exec_console_cmd("quit")
+    else
+        show(owner, "message_box_ok", game.translate_string("st_at_update_launch_failed"))
+    end
+end
+
+local function frame(self, caption, note)
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+    self.xml = CScriptXmlInit()
+    self.xml:ParseFile("ui_at_update.xml")
+    self.dialog = self.xml:InitStatic("dialog", self)
+    self.xml:InitStatic("dialog:back", self.dialog)
+    self.xml:InitTextWnd("dialog:caption", self.dialog):SetText(caption)
+    if note then
+        self.xml:InitTextWnd("dialog:note", self.dialog):SetText(note)
+    end
+end
+
+local function close_on_escape(self, dik, action)
+    if action == ui_events.WINDOW_KEY_PRESSED and dik == DIK_keys.DIK_ESCAPE then
+        self:HideDialog()
+        return true
+    end
+    return false
+end
+
+class "UIAtChangelog" (CUIScriptWnd)
+
+function UIAtChangelog:__init(version, text) super()
+    frame(self, translate("st_at_update_changelog_caption", version))
+    local scroll = self.xml:InitScrollView("dialog:scroll", self.dialog)
+    local body = self.xml:InitTextWnd("dialog:text", nil)
+    body:SetText(text ~= "" and text or game.translate_string("st_at_update_changelog_empty"))
+    body:AdjustHeightToText()
+    body:SetAutoDelete(true)
+    scroll:AddWindow(body, true)
+    self:Register(self.xml:Init3tButton("dialog:ok", self.dialog), "ok")
+    self:AddCallback("ok", ui_events.BUTTON_CLICKED, self.HideDialog, self)
+end
+
+function UIAtChangelog:OnKeyboard(dik, action)
+    return CUIScriptWnd.OnKeyboard(self, dik, action) or close_on_escape(self, dik, action)
+end
+
+class "UIAtBuilds" (CUIScriptWnd)
+
+function UIAtBuilds:__init(owner) super()
+    frame(self, game.translate_string("st_at_update_builds_caption"), game.translate_string("st_at_update_builds_note"))
+    self.owner = owner
+    self.list = self.xml:InitListBox("dialog:list", self.dialog)
+    self.list:ShowSelectedItem(true)
+    self.builds = {}
+    for i = 1, tonumber(at_update.value("check", "builds", "count")) or 0 do
+        local section = "build_" .. i
+        local id = at_update.value("check", section, "build_id")
+        local line = translate("st_at_update_builds_row", at_update.value("check", section, "version"), at_update.value("check", section, "date"),
+            game.translate_string("st_at_update_channel_" .. at_update.value("check", section, "channel")), id)
+        if id == at_update.build_id() then
+            line = line .. "  " .. game.translate_string("st_at_update_builds_installed")
+        end
+        self.list:AddTextItem(line)
+        self.builds[#self.builds + 1] = id
+    end
+    self:Register(self.xml:Init3tButton("dialog:install", self.dialog), "install")
+    self:Register(self.xml:Init3tButton("dialog:cancel", self.dialog), "cancel")
+    self:AddCallback("install", ui_events.BUTTON_CLICKED, self.OnInstall, self)
+    self:AddCallback("cancel", ui_events.BUTTON_CLICKED, self.HideDialog, self)
+end
+
+function UIAtBuilds:OnInstall()
+    local build = self.builds[self.list:GetSelectedIndex() + 1]
+    if not build then
+        return
+    end
+    self:HideDialog()
+    install(self.owner, "--build " .. build .. " --channel " .. channel(self.owner))
+end
+
+function UIAtBuilds:OnKeyboard(dik, action)
+    return CUIScriptWnd.OnKeyboard(self, dik, action) or close_on_escape(self, dik, action)
+end
+
+-- CHECKS: a button starts the updater, and the owner's Update reports when it is done
+
+local function wait(owner, mode, text, report)
+    show(owner, "message_box_ok", game.translate_string(text))
+    owner.at_update_wait = { mode = mode, report = report }
+end
+
+-- the build the check showed, so a later check of another channel on the options page cannot swap it
+local function offer_latest(owner)
+    local version = at_update.value("check", "latest", "version")
+    local latest_channel = at_update.value("check", "latest", "channel")
+    local text = at_update.value("check", "latest", "downgrade") == "1"
+        and translate("st_at_update_confirm_downgrade", game.translate_string("st_at_update_channel_" .. latest_channel), version, at_update.version())
+        or translate("st_at_update_confirm", version, megabytes(at_update.value("check", "latest", "download_size")))
+    show(owner, "message_box_yes_no", text, function()
+        install(owner, "--build " .. at_update.value("check", "latest", "build_id") .. " --channel " .. latest_channel)
+    end)
+end
+
+local function report_check(owner, status)
+    if status == "available" then
+        return offer_latest(owner)
+    end
+    local text = status == "current" and translate("st_at_update_current", at_update.version(), at_update.build_id())
+        or status == "none" and translate("st_at_update_none", game.translate_string("st_at_update_channel_" .. channel(owner)))
+        or game.translate_string("st_at_update_" .. status)
+    show(owner, "message_box_ok", text)
+end
+
+local function report_verify(owner, status)
+    if status == "unknown_build" then
+        return show(owner, "message_box_ok", game.translate_string("st_at_update_verify_unknown"))
+    end
+    if status ~= "done" then
+        return show(owner, "message_box_ok", game.translate_string("st_at_update_" .. status))
+    end
+    local modified = tonumber(at_update.value("verify", "verify", "modified")) or 0
+    local missing = tonumber(at_update.value("verify", "verify", "missing")) or 0
+    if modified + missing == 0 then
+        return show(owner, "message_box_ok", translate("st_at_update_verify_ok", at_update.value("verify", "verify", "checked"), at_update.build_id()))
+    end
+    show(owner, "message_box_yes_no", translate("st_at_update_verify_bad", modified, missing, at_update.build_id()), function()
+        install(owner, "--build " .. at_update.build_id() .. " --repair --channel " .. channel(owner))
+    end)
+end
+
+local function open_builds(owner, status)
+    if status ~= "available" and status ~= "current" and status ~= "none" then
+        return show(owner, "message_box_ok", game.translate_string("st_at_update_" .. status))
+    end
+    owner.at_update_box:HideDialog()
+    UIAtBuilds(owner):ShowDialog(true)
+end
+
+function CheckNow(owner)
+    at_update.start("check", "--channel " .. channel(owner))
+    wait(owner, "check", "st_at_update_checking", report_check)
+end
+
+function VerifyFiles(owner)
+    if development() then
+        return show(owner, "message_box_ok", game.translate_string("st_at_update_dev"))
+    end
+    at_update.start("verify", "")
+    wait(owner, "verify", "st_at_update_verifying", report_verify)
+end
+
+function ChooseBuild(owner)
+    at_update.start("check", "--channel " .. channel(owner))
+    wait(owner, "check", "st_at_update_checking", open_builds)
+end
+
+function OptionsPage()
+    return { id = "at_update", sh = true, gr = {
+        { id = "installed", type = "desc", text = development() and game.translate_string("st_at_update_version_dev")
+            or translate("st_at_update_installed", at_update.version(), at_update.build_id()) },
+        { id = "channel", type = "list", val = 0, cmd = "at_update_channel", def = "stable", no_str = true,
+            content = { { "stable", game.translate_string("st_at_update_channel_stable") },
+                { "experimental", game.translate_string("st_at_update_channel_experimental") } } },
+        { id = "check_on_start", type = "check", val = 1, cmd = "at_update_check", bool_to_num = true, def = true },
+        { id = "auto_download", type = "check", val = 1, cmd = "at_update_auto_download", bool_to_num = true, def = false },
+        { id = "check_now", type = "button", functor_ui = { CheckNow } },
+        { id = "verify", type = "button", functor_ui = { VerifyFiles } },
+        { id = "choose_build", type = "button", functor_ui = { ChooseBuild } },
+    } }
+end
+
+-- the owner's Update: a finished check or file check reports once
+function OnDialogUpdate(owner)
+    local waiting = owner.at_update_wait
+    if not waiting then
+        return
+    end
+    local status = at_update.status(waiting.mode)
+    if status == "running" then
+        return
+    end
+    owner.at_update_wait = nil
+    waiting.report(owner, status)
+end
+
+-- MAIN MENU
+
+local function show_changelog(menu)
+    UIAtChangelog(at_update.value("check", "latest", "version"), at_update.changelog()):ShowDialog(true)
+end
+
+function AttachNotice(menu)
+    local xml = CScriptXmlInit()
+    xml:ParseFile("ui_at_update.xml")
+    local notice = xml:InitStatic("notice", menu)
+    xml:InitStatic("notice:back", notice)
+    menu.at_update_notice = notice
+    menu.at_update_title = xml:InitTextWnd("notice:title", notice)
+    menu.at_update_details = xml:InitTextWnd("notice:details", notice)
+    menu:Register(xml:Init3tButton("notice:install", notice), "at_update_install")
+    menu:Register(xml:Init3tButton("notice:changes", notice), "at_update_changes")
+    menu:AddCallback("at_update_install", ui_events.BUTTON_CLICKED, offer_latest, menu)
+    menu:AddCallback("at_update_changes", ui_events.BUTTON_CLICKED, show_changelog, menu)
+    notice:Show(false)
+end
+
+local function offer_host_build(menu)
+    local build, version = at_update.host_build(), at_update.host_version()
+    at_update.clear_host_build()
+    local text = translate("st_at_update_host_mismatch", version, build, at_update.version(), at_update.build_id())
+    if build == "dev" then
+        return show(menu, "message_box_ok", text .. "\\n\\n" .. game.translate_string("st_at_update_host_dev"))
+    end
+    show(menu, "message_box_yes_no", text .. "\\n\\n" .. game.translate_string("st_at_update_host_install"), function()
+        install(menu, "--build " .. build .. " --channel " .. channel(menu))
+    end)
+end
+
+local function notice_details(download, latest_channel)
+    if download == "running" then
+        return game.translate_string("st_at_update_downloading")
+    end
+    if download == "done" then
+        return game.translate_string("st_at_update_downloaded")
+    end
+    return translate("st_at_update_size", megabytes(at_update.value("check", "latest", "download_size")),
+        game.translate_string("st_at_update_channel_" .. latest_channel))
+end
+
+function OnMenuUpdate(menu)
+    OnDialogUpdate(menu)
+    if at_update.host_build() ~= "" then
+        offer_host_build(menu)
+    end
+    local check = at_update.status("check")
+    if check == "" and enabled("at_update_check") and not development() then
+        at_update.start("check", "--channel " .. channel(menu))
+    end
+    local available = check == "available" and at_update.value("check", "latest", "downgrade") ~= "1"
+    menu.at_update_notice:Show(available)
+    if not available then
+        return
+    end
+    local download = at_update.status("download")
+    if enabled("at_update_auto_download") and not level.present() and (download == "" or download == "stopped") then
+        at_update.start("download", "--build " .. at_update.value("check", "latest", "build_id"))
+    end
+    menu.at_update_title:SetText(translate("st_at_update_available", at_update.value("check", "latest", "version")))
+    menu.at_update_details:SetText(notice_details(download, at_update.value("check", "latest", "channel")))
+end

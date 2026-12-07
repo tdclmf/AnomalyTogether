@@ -1,0 +1,32 @@
+-- Fair Autocomplete: the host completes the party's tasks from the party's kills, and the player whose kill finished a task is the one who closes it.
+
+local OLD_record_kill = fair_autocomplete_kill_tracker and fair_autocomplete_kill_tracker.record_kill
+local OLD_set_task_completed = task_manager.CRandomTask.set_task_completed
+
+-- a player's kill, and a companion's kill for the player it follows, runs as that player (MPMain_World): db.actor is who the kill is credited to
+local function record_kill(victim, killer, is_monster)
+    OLD_record_kill(victim, killer, is_monster)
+    fair_autocomplete_kill_tracker._player_kills[victim:id()].by = db.actor:id()
+end
+
+-- the kill that finished a task is the party's latest, so its player closes the task: the reward and the party's reward settings follow
+local function set_task_completed(self, task_id)
+    if not z_fair_autocomplete_core._tasks_being_autocompleted[task_id] then
+        return OLD_set_task_completed(self, task_id)
+    end
+    local last
+    for _, kill in pairs(fair_autocomplete_kill_tracker._player_kills) do
+        if (kill.is_player_kill or kill.is_companion_kill) and (not last or kill.time > last.time) then last = kill end
+    end
+    local player = last and CoopManager:Players()[last.by]
+    if not player then
+        return OLD_set_task_completed(self, task_id)
+    end
+    return IRunAs(player, nil, OLD_set_task_completed, self, task_id)
+end
+
+function Patch()
+    if not fair_autocomplete_kill_tracker or not IIsHost() then return end
+    fair_autocomplete_kill_tracker.record_kill = record_kill
+    task_manager.CRandomTask.set_task_completed = set_task_completed
+end

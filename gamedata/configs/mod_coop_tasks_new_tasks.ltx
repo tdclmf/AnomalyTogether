@@ -1,0 +1,20 @@
+; New Tasks (iTheon): scenarios whose stage turns on a player standing at a spot run as each player in turn
+@[any_player_status]
+hold_the_ground_task_status_functor
+house_of_horrors_task_status_functor
+no_step_back_task_status_functor
+the_living_fire_task_status_functor
+mystery_of_the_swamps_task_status_functor
+dead_night_task_status_functor
+
+; the Mirage and Baba Yaga scenarios pull their player back with a teleport when he strays
+@[scenario_owner_status]
+mirage_task_status_functor
+baba_yaga_task_status_functor
+
+@[mirage_task_status_functor]
+center = mirage_configs.teleport_activator_center_point
+radius = mirage_configs.teleport_activation_distance
+trigger_1 = mirage_configs.second_spawn_activator, mirage_configs.second_spawn_activation_distance
+trigger_2 = mirage_configs.third_spawn_activator, mirage_configs.third_spawn_activation_distance
+trigger_3 = mirage_configs.sidor_spawn_activator, mirage_configs.sidor_spawn_activation_distance

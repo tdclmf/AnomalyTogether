@@ -1,0 +1,13 @@
+-- Agroprom Underground (randomizer and remake, one script name): the entrances are server objects the host takes offline or brings back, so only the host runs it.
+
+function Patch()
+    if not agroprom_underground_transition_randomizer or IIsHost() then return end
+    local agroprom = agroprom_underground_transition_randomizer
+    if agroprom.enable_transitions then
+        UnregisterScriptCallback("actor_on_first_update", agroprom.enable_transitions)
+    else
+        UnregisterScriptCallback("actor_on_first_update", agroprom.disable_transitions)
+        UnregisterScriptCallback("save_state", agroprom.save_state)
+        UnregisterScriptCallback("load_state", agroprom.load_state)
+    end
+end

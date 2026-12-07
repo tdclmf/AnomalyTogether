@@ -1,0 +1,264 @@
+-- Soulslike: the death scenario runs on the machine of the player who died; the stash it fills, the rescue items and the ambush are the world's, owed once for a death the host saw.
+
+local LIMBS = { "head", "torso", "leftarm", "rightarm", "leftleg", "rightleg" }
+local NOTE = "soulslike_rescuers_radio_frequency_note"
+local PP_RESPAWN = 5606
+
+local OLD_ambush = soulslike_scenarios and soulslike_scenarios.SoulslikeScenarioLogic.SpawnAmbush
+local OLD_create_new = soulslike_scenario_logic_factory and soulslike_scenario_logic_factory.create_new
+local OLD_handle = soulslike_scenarios and soulslike_scenarios.SoulslikeScenarioLogic.HandleItemsAndRespawn
+local OLD_heal = soulslike_scenarios and soulslike_scenarios.SoulslikeScenarioLogic.HealActor
+local OLD_respawn = soulslike_scenarios and soulslike_scenarios.SoulslikeScenarioLogic.RespawnActor
+local OLD_rf_post = soulslike_scenarios and soulslike_scenarios.RFDetectorSoulslikeScenarioLogic.ApplyTransferItemsPostConditions
+local scenario -- owner: the death that is waiting for the host
+local ambushes = {} -- host: by actor id, the scenario whose ambush waits for its player to wake up
+
+-- OWNER
+
+-- the final death of the player is the addon's, not the engine's: the stock death runs now, on the dead player's machine
+function OnDeath()
+    soulslike.actor_on_before_death(db.actor, {})
+end
+
+local function handle_items(self)
+    if IIsHost() then
+        return OLD_handle(self)
+    end
+    self:ApplyTransferItemsPreConditions()
+    local at = db.actor:position()
+    self.logic_state.death_location = { position = { x = at.x, y = at.y, z = at.z },
+        level_vertex_id = db.actor:level_vertex_id(), game_vertex_id = db.actor:game_vertex_id() }
+    OnICustomScriptAction("at_soulslike_patch", "OnItems", ISerialize({ logic = self.logic_state }), true, 0)
+end
+
+-- the host has moved the items; what is left of the death is this player's
+function OnItemsDone(data)
+    if not scenario then
+        return
+    end
+    local state = soulslike.get_soulslike_state()
+    scenario.logic_state = data.logic
+    if data.stash then
+        state.created_stashes[data.stash] = data.created
+    end
+    if data.hidden then
+        state.hidden_stashes[data.logic.treasure_stash_id] = data.hidden
+    end
+    if data.note then
+        state.note_message_data[data.note] = { freq = data.logic.story.radio_freq, level_name = level.name() }
+    end
+    scenario:ApplyMoneyLoss()
+    if data.stash then
+        scenario:ApplyTransferItemsPostConditions()
+    end
+    scenario:RespawnActor()
+end
+
+-- the respawn on this level is a move; another level is the engine's group transfer
+local function change_level(position, level_vertex_id, game_vertex_id, angle, animation)
+    -- a fighter who dies in the arena comes back at its exit, wherever the last campfire is
+    local arena = MPMain_Arena_STOGETHER.fallen_exit()
+    if not arena and soulslike.get_soulslike_state().spawn_location.level ~= level.name() then
+        return ChangeLevel(position, level_vertex_id, game_vertex_id, angle, animation)
+    end
+    db.actor:set_actor_position(arena or position)
+    level.remove_pp_effector(PP_RESPAWN)
+    scenario:OnRespawn()
+end
+
+-- the limbs, not the health bar, decide how hurt a player is after the death
+local function heal_actor(self)
+    OLD_heal(self)
+    for _, limb in ipairs(LIMBS) do
+        local maxhp = zzz_player_injuries.maxhp[limb]
+        zzz_player_injuries.health[limb] = math.max(1, maxhp * (1 - self.logic_state.health_loss_percent))
+        zzz_player_injuries.timedhp[limb] = 0
+        save_var(db.actor, "health." .. limb, zzz_player_injuries.health[limb])
+        save_var(db.actor, "timedhp." .. limb, 0)
+    end
+end
+
+-- the first spawn point is where this player stands, not where the host does
+local function set_spawn(show_message)
+    local at = db.actor:position()
+    soulslike.get_soulslike_state().spawn_location = { level = level.name(), position = { x = at.x, y = at.y, z = at.z },
+        angle = { x = 0, y = 0, z = 0 }, level_vertex_id = db.actor:level_vertex_id(), game_vertex_id = db.actor:game_vertex_id() }
+    if show_message then
+        actor_menu.set_msg(1, game.translate_string("st_soulslike_spawn_location_set"), 4)
+    end
+end
+
+-- the engine leaves a final death to the addon while the mode is on: the player stays up and the scenario runs on his machine
+local function player_dying(id)
+    if not IsSoulslikeMode() then return end
+    IRpcToActor(CoopManager:Players()[id], "at_soulslike_patch", "OnDeath", "")
+end
+
+-- the host never gets coop_alife_ready; the mode is read once the save is loaded
+local function first_update()
+    MPMain_Downed_STOGETHER.takes_deaths = MPMain_Downed_STOGETHER.takes_deaths or IsSoulslikeMode()
+end
+
+-- HOST: A PEER'S DEATH
+
+-- the host's settings and the player's rank make the scenario; of the dead player's machine it takes the hits it saw
+function OnItems(data)
+    if not IIsHost() then return end
+    local claimed, types = data.logic, soulslike.entity_type
+    IRunAs(CoopManager:RpcSender(), nil, function()
+        local logic = soulslike_scenario_logic_factory.create_by_id(claimed.scenario_id)
+        local level_name = level.name()
+        logic:SetLevelName(game.translate_string(level_name))
+        logic:SetLootScalar(claimed.scenario_loot_scalar)
+        logic:SetIsInDoor(not level_weathers.valid_levels[level_name])
+        logic:SetIsInWater(claimed.player_died_in_water)
+        logic:SetRescuer(claimed.rescuer_id and alife_object(claimed.rescuer_id))
+        local looter = claimed.looter_id and alife_object(claimed.looter_id)
+        if looter then
+            logic:SetLooter(looter)
+            logic:SetLooterType(IsStalker(nil, looter:clsid()) and types.Stalker or types.Monster)
+        end
+        local killer = claimed.killer_id and alife_object(claimed.killer_id)
+        if killer then
+            logic:SetKiller(killer)
+            logic:SetKillerType(IsStalker(nil, killer:clsid()) and types.Stalker or types.Monster)
+            logic:SetFatalHitType(claimed.fatal_hit_type)
+        elseif claimed.killer_type == types.Self or claimed.killer_type == types.Anomaly or claimed.killer_type == types.Other then
+            logic:SetKillerType(claimed.killer_type)
+        end
+        OLD_handle(logic)
+    end)
+end
+
+-- the stash is filled and the radio note exists; the player is told what became of the death, and the ambush waits for its wake-up
+local function respawn_actor(self)
+    if IsActorLocal(db.actor) then
+        return OLD_respawn(self)
+    end
+    ambushes[db.actor:id()] = self
+    local state = self.logic_state
+    local stash, treasure = state.stash_id or state.hidden_stash_id, state.treasure_stash_id
+    IRpcToActor(db.actor, "at_soulslike_patch", "OnItemsDone", ISerialize({ logic = state, stash = stash,
+        created = stash and self.game_state.created_stashes[stash],
+        hidden = treasure and self.game_state.hidden_stashes[treasure], note = self.note_id }))
+end
+
+-- the host does not repeat what belongs to the player's own machine
+local function local_only(original)
+    return function(self)
+        if IsActorLocal(db.actor) then
+            return original(self)
+        end
+    end
+end
+
+-- the host picks the frequency and makes the note in the player's pack; the player's radio learns the same stash
+local function rf_post_conditions(self)
+    local story = self.logic_state.story
+    local level_name = level.name()
+    if not IIsHost() then
+        item_radio.add_stash(level_name, self.logic_state.treasure_stash_id, story.radio_freq)
+        if soulslike_mcm.debug_hidden_stashes() then
+            level.map_add_object_spot_ser(self.logic_state.treasure_stash_id, "secondary_task_location", "DEBUG: RF DETECTOR STASH.")
+        end
+    elseif not IsActorLocal(db.actor) then
+        story.radio_freq = math.random(30, 300)
+        item_radio.add_stash(level_name, self.logic_state.treasure_stash_id, story.radio_freq)
+        self.note_id = alife_create_item(NOTE, db.actor).id
+    else
+        OLD_rf_post(self)
+    end
+end
+
+-- the player woke up from its death: the ambush the host's own scenario rolls waits at the body
+function OnAmbush()
+    if not IIsHost() then return end
+    local actor = CoopManager:RpcSender()
+    local logic = ambushes[actor:id()]
+    if logic then
+        ambushes[actor:id()] = nil
+        IRunAs(actor, nil, OLD_ambush, logic)
+    end
+end
+
+-- the stock callbacks move items of a shared box; the host does that for the player who opened it
+function OnStashUse(data)
+    if not IIsHost() then return end
+    local box = level.object_by_id(data.box)
+    if not box then return end
+    if not data.empty then
+        return IRunAs(CoopManager:RpcSender(), box, soulslike.physic_object_on_use_callback, box, CoopManager:RpcSender())
+    end
+    local state = soulslike.get_soulslike_state()
+    if box:is_inv_box_empty() and state.created_stashes[box:id()] then
+        state.created_stashes[box:id()] = nil
+        alife_release(alife_object(box:id()))
+    end
+end
+
+-- PEER: THE STASH IT OPENS
+
+local function physic_object_on_use_callback(box)
+    local state = soulslike.get_soulslike_state()
+    local entry = IsInvbox(box) and state.hidden_stashes[box:id()]
+    if not entry then
+        return
+    end
+    OnICustomScriptAction("at_soulslike_patch", "OnStashUse", ISerialize({ box = box:id() }), true, 0)
+    soulslike.try_send_inventory_examined_message(entry.stash_id)
+    if entry.radio_id then
+        item_radio.clear_stash(entry.radio_level, entry.radio_id)
+    end
+    level.map_remove_object_spot(box:id(), "secondary_task_location")
+    state.hidden_stashes[box:id()] = nil
+end
+
+local function actor_on_item_take_from_box(box)
+    local state = soulslike.get_soulslike_state()
+    if not (IsInvbox(box) and box:section() == "inv_backpack" and box:is_inv_box_empty() and state.created_stashes[box:id()]) then
+        return
+    end
+    hide_hud_inventory()
+    level.map_remove_object_spot(box:id(), "secondary_task_location")
+    soulslike.try_send_inventory_examined_message(box:id())
+    state.created_stashes[box:id()] = nil
+    OnICustomScriptAction("at_soulslike_patch", "OnStashUse", ISerialize({ box = box:id(), empty = true }), true, 0)
+end
+
+function Patch()
+    if not soulslike or not soulslike_scenarios or not soulslike_scenario_logic_factory or not soulslike_mcm or not zzz_player_injuries then return end
+    local class = soulslike_scenarios.SoulslikeScenarioLogic
+
+    class.HandleItemsAndRespawn = handle_items
+    class.RespawnActor = respawn_actor
+    class.HealActor = heal_actor
+    class.ApplyTransferItemsPreConditions = local_only(class.ApplyTransferItemsPreConditions)
+    class.ApplyMoneyLoss = local_only(class.ApplyMoneyLoss)
+    for _, logic in ipairs({ soulslike_scenarios.DefaultSoulslikeScenarioLogic, soulslike_scenarios.HiddenStashSoulslikeScenarioLogic }) do
+        logic.ApplyTransferItemsPostConditions = local_only(logic.ApplyTransferItemsPostConditions)
+    end
+    soulslike_scenarios.RFDetectorSoulslikeScenarioLogic.ApplyTransferItemsPostConditions = rf_post_conditions
+
+    soulslike.set_spawn = set_spawn
+    soulslike_scenarios.ChangeLevel = change_level
+    soulslike_scenario_logic_factory.create_new = function(hits)
+        scenario = OLD_create_new(hits)
+        return scenario
+    end
+
+    if IIsHost() then
+        RegisterScriptCallback("coop_player_left", function(id) ambushes[id] = nil end)
+        RegisterScriptCallback("actor_on_first_update", first_update)
+        RegisterScriptCallback("coop_player_dying", player_dying)
+        return
+    end
+    -- the world side of the aftermath is the host's; one player's death does not end the surge or the storm for everyone
+    class.SpawnAmbush = function()
+        OnICustomScriptAction("at_soulslike_patch", "OnAmbush", "", true, 0)
+    end
+    class.StopSurgeAndStorm = NOP
+    UnregisterScriptCallback("physic_object_on_use_callback", soulslike.physic_object_on_use_callback)
+    RegisterScriptCallback("physic_object_on_use_callback", physic_object_on_use_callback)
+    UnregisterScriptCallback("actor_on_item_take_from_box", soulslike.actor_on_item_take_from_box)
+    RegisterScriptCallback("actor_on_item_take_from_box", actor_on_item_take_from_box)
+end

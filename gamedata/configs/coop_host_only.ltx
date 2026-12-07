@@ -1,0 +1,71 @@
+; ЧТО: колбэки скриптов, которые у клиента снимаются при старте: работают только у host.
+; ЗАЧЕМ: эти колбэки спавнят, удаляют или меняют то, чем владеет host (мир, задания, торговцы, мины, сохранение мира).
+;   Если бы их запускал и клиент, всё делалось бы дважды, а созданное клиентом движок всё равно отверг бы.
+; КАК: секция — имя скрипта, строка — "колбэк = функция_скрипта", например actor_on_update = actor_on_update.
+;   Ядро делает у клиента UnregisterScriptCallback(колбэк, скрипт.функция), так что функция должна быть полем скрипта
+;   (не local, или открыта через unlocalizers/) и ровно той, что скрипт зарегистрировал. Нет скрипта — секция пропускается;
+;   нет обработчика в этой версии скрипта — пропускается только его строка.
+;
+; КАК ДОБАВИТЬ ДЛЯ МОДА: этот файл не правь. Положи рядом свой файл mod_coop_host_only_<мод>.ltx, движок (DLTX) подмешает
+;   его сюда при загрузке. Секцию в нём пиши как @[секция]: так она создастся, если её здесь нет, и дополнится, если есть.
+;   ![секция] не годится: секцию, которой здесь нет, движок выбросит с предупреждением в логе. Строки мода, которого у
+;   игрока нет, ничего не делают.
+
+; non-client callbacks: they spawn, release or mutate state the host owns, or launch task timers
+; section - script. line - callback = the script's function.
+
+; a guide job is one record of the host's world: the squad it names is the host's, and so is the clock that fails it
+[tasks_guide]
+actor_on_first_update = actor_on_first_update
+squad_on_npc_death = squad_on_npc_death
+server_entity_on_unregister = squad_on_unregister
+save_state = save_state
+load_state = load_state
+
+[tasks_pump_station_defense]
+actor_on_first_update = actor_on_first_update
+
+[tasks_defense]
+actor_on_first_update = actor_on_first_update
+on_before_surge = skip_surge
+on_before_psi_storm = skip_surge
+
+; the shared Ironman run and Second Wind clock belong to the host
+[gamemode_ironman]
+actor_on_first_update = actor_on_first_update
+actor_on_sleep = actor_on_sleep
+save_state = save_state
+load_state = load_state
+
+; faction relations are the host's and reach a peer natively; its own stored copy must not overwrite them
+[game_relations]
+on_game_load = on_game_load
+npc_on_death_callback = online_npc_on_death
+
+[game_statistics]
+npc_on_death_callback = npc_on_death_callback
+
+[axr_task_manager]
+npc_on_death_callback = npc_on_death_callback
+
+[tasks_recover_mutant_data]
+monster_on_death_callback = on_death
+
+[bind_awr]
+npc_on_death_callback = npc_on_death_callback
+
+[sim_squad_bounty]
+npc_on_death_callback = online_npc_on_death
+
+; restocking a trader is the host's: a peer takes the trader's numbers from the host's evaluation
+[aaaa_script_fixes_mp]
+npc_on_update = npc_on_update_force_trader_update
+
+; a mine is the host's: a peer sets nothing off and saves nothing, the host's update and save cover every mine
+[txr_mines]
+npc_on_update = generic_on_update
+monster_on_update = generic_on_update
+actor_on_update = actor_on_update
+save_state = save_state
+load_state = load_state
+npc_on_before_hit = npc_on_before_hit

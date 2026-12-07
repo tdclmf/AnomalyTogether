@@ -1,0 +1,611 @@
+-- Furniture: placed furniture is a world object with a record of its state; the host makes, keeps and removes the objects, a peer's use of a lamp or a piece of loose furniture is an order to it, and the state reaches every machine.
+
+local OLD_freeze = bind_hf_base and bind_hf_base.freeze_obj
+local OLD_get_data = hf_obj_manager and hf_obj_manager.get_data
+local OLD_update_data = hf_obj_manager and hf_obj_manager.update_data
+local OLD_radio_update = placeable_radio and placeable_radio.placeable_radio_wrapper.update
+local OLD_give_stash = ui_stove_furniture and ui_stove_furniture.UICookStove.GiveStashToActor
+local OLD_place_item = placeable_furniture and placeable_furniture.func_place_item
+local OLD_rack_spawn = weapon_showcase and weapon_showcase.spawn_displayed_item
+local OLD_rack_remove = weapon_showcase and weapon_showcase.remove_displayed_item
+
+local host_frozen = {} -- peer: object id -> the freeze state the host last named
+
+local radio_states = {} -- host: each radio's switch and channel as last told; peer: as told
+local placing -- peer: the item the placement in progress started from, which the stock script keeps to itself
+
+-- HOST
+
+-- the item this furniture comes from is named by the request, with its condition: the stock script releases it on the player's machine right after asking
+function OnPlace(data)
+    if not IIsHost() then return end
+    IRunAs(CoopManager:RpcSender(), nil, function()
+        local id = placeable_furniture.create_object(data.section, vector():set(data.x, data.y, data.z), vector():set(data.rx, data.ry, data.rz))
+        if id then
+            placeable_furniture.transfer_item_data(data.item, id)
+            hf_obj_manager.update_data(id, { condition = data.condition })
+            SendScriptCallback("hf_on_furniture_place", id)
+        end
+    end)
+end
+
+function OnPickup(data)
+    if not IIsHost() then return end
+    local wrapper = bind_hf_base.get_wrapper(data.id)
+    if not wrapper then return end
+    -- the wrapper's own pickup: a workbench hands back its stash first
+    IRunAs(CoopManager:RpcSender(), nil, wrapper.pickup, wrapper)
+end
+
+-- a placed stash (a case, a fridge, a locker) emptied by Take All is taken back here: the host releases the object and hands the item to the player, and its record of the stash goes with it
+function OnStashTaken(data)
+    if not IIsHost() then return end
+    local player = CoopManager:RpcSender()
+    local stashes = alife_storage_manager.get_state().player_created_stashes
+    local section = stashes and stashes[data.id]
+    if alife_object(data.id) then alife_release_id(data.id) end
+    if section then
+        stashes[data.id] = nil
+        IRunAs(player, nil, alife_create_item, section, player)
+    end
+end
+
+-- a switch of the furniture (a lamp, a fan, an alarm) is the stock one, run on the host as the player
+function OnToggle(data)
+    if not IIsHost() or not level.object_by_id(data.id) then return end
+    IRunAs(CoopManager:RpcSender(), nil, _G[data.module][data.fn], data.id)
+end
+
+-- a radio plays on the host and every machine plays what it plays (MPMain_Radio); its switch and channel are told here for the window on a peer
+local function radio_update(self, delta)
+    OLD_radio_update(self, delta)
+    local id, channel = self.object:id(), self.radio_state and self.radio_selected or 0
+    local sound
+    if channel > 0 then
+        local session, track = self.radio_session[channel][self.radio_session_now[channel]], self.radio_ch[channel][self.radio_now[channel]]
+        sound = session:playing() and session or track:playing() and track or nil
+    end
+    MPMain_Radio_STOGETHER.Announce("p" .. id, sound, sound and sound.volume or 0, id)
+    -- its clicks and channel noise, and the noise of an emission or of a cellar, are sounds of the radio too
+    local effect, noise = nil, nil
+    for _, snd in ipairs({ self.snd_radio_on, self.snd_radio_off, unpack(self.snd_radio_mixdown) }) do
+        effect = effect or snd:playing() and snd or nil
+    end
+    for _, snd in ipairs({ self.snd_white_noise_light, self.snd_white_noise_heavy, self.snd_white_noise_heavy_start, self.snd_white_noise_heavy_end, unpack(self.snd_white_noise_heavy_horror) }) do
+        noise = noise or snd:playing() and snd or nil
+    end
+    MPMain_Radio_STOGETHER.Announce("pe" .. id, effect, effect and effect.volume or 0, id)
+    MPMain_Radio_STOGETHER.Announce("pn" .. id, noise, noise and noise.volume or 0, id)
+    local told = radio_states[id]
+    if not told or told.state ~= self.radio_state or told.selected ~= self.radio_selected then
+        radio_states[id] = { id = id, state = self.radio_state, selected = self.radio_selected }
+        OnICustomScriptAction("at_furniture_patch", "OnRadioState", ISerialize(radio_states[id]), false, 0)
+    end
+end
+
+local function radio_joined(id)
+    for _, state in pairs(radio_states) do
+        IRpcToActor(CoopManager:Players()[id], "at_furniture_patch", "OnRadioState", ISerialize(state))
+    end
+end
+
+-- a peer's press on a furniture's window (radio buttons, the freeze switch): the same method, on the host's furniture
+function OnWrapperCall(data)
+    if not IIsHost() then return end
+    local wrapper = bind_hf_base.get_wrapper(data.id)
+    if wrapper then wrapper[data.fn](wrapper, data.n) end
+end
+
+-- PEER
+
+function OnRadioState(data)
+    if IIsHost() then return end
+    radio_states[data.id] = data
+end
+
+-- the radio's own copy here plays nothing: the host's sound is the one that is heard, and the window reads the switch and channel from here
+local function radio_peer_update(self)
+    local told = radio_states[self.object:id()]
+    if told then
+        self.radio_state, self.radio_selected = told.state, told.selected
+    end
+    -- the stock update's one nudge to a radio that has just been set down
+    if not self.init then
+        local shell = self.object:get_physics_shell()
+        if shell then
+            shell:apply_force(0, 1, 0)
+            self.init = true
+        end
+    end
+end
+
+-- the stock refuel on the host as the player: it spends one of the player's fuel items or refuels nothing
+function OnRefuel(data)
+    if not IIsHost() then return end
+    local object = level.object_by_id(data.id)
+    if not object then return end
+    IRunAs(CoopManager:RpcSender(), nil, ui_furniture_light.UIFurnitureLight.Refuel, { section = object:section(), light_id = data.id, Close = function() end })
+end
+
+-- A workbench's stash is made, kept and found online by the host; the stock window then opens on the player's machine.
+function OnWorkshopRequest(data)
+    if not IIsHost() or not level.object_by_id(data.id) then return end
+    local actor = CoopManager:RpcSender()
+    local stash = IRunAs(actor, nil, ui_furniture_workshop.GetStash, data.id)
+    if stash then
+        IRpcToActor(actor, "at_furniture_patch", data.use and "OpenWorkshop" or "OpenBox", ISerialize({ stash = stash }))
+    end
+end
+
+-- A stove's and a harvester's stash likewise; the stock access also queues the opening of the box on the host, which is not wanted here.
+function OnStoveStash(data)
+    if not IIsHost() or not level.object_by_id(data.id) then return end
+    local actor = CoopManager:RpcSender()
+    -- the timer the stock access queued is the player's, so it is taken off as the player
+    IRunAs(actor, nil, function()
+        ui_stove_furniture.access_inventory(level.object_by_id(data.id))
+        RemoveTimeEvent(data.id, "container")
+    end)
+    IRpcToActor(actor, "at_furniture_patch", "OpenBox", ISerialize({ stash = alife_storage_manager.get_state().stove_stashes[data.id] }))
+end
+
+function OnHarvesterStash(data)
+    if not IIsHost() or not level.object_by_id(data.id) then return end
+    local actor = CoopManager:RpcSender()
+    IRunAs(actor, nil, function()
+        bind_artifact_harvester.open_harvester_stash(data.id)
+        RemoveTimeEvent("hf_artifact_harvester_stash", "open_" .. data.id)
+    end)
+    IRpcToActor(actor, "at_furniture_patch", "OpenBox", ISerialize({ stash = bind_artifact_harvester.harvester_stashes[data.id] }))
+end
+
+-- Cooking takes the stash's items into the player's pack, as the stock window does, and gives them back when it closes.
+function OnStoveCook(data)
+    if not IIsHost() then return end
+    local actor = CoopManager:RpcSender()
+    local stash = (alife_storage_manager.get_state().stove_stashes or {})[data.id]
+    local box = stash and level.object_by_id(stash)
+    local ids = {}
+    if box then
+        box:iterate_inventory_box(function(_, item)
+            ids[#ids + 1] = item:id()
+            -- the window counts the fuel and the ingredients by their remaining uses, which are the host's record
+            item:net_sync()
+            box:transfer_item(item, actor)
+        end, box)
+    end
+    IRpcToActor(actor, "at_furniture_patch", "OnCooking", ISerialize({ stash = stash, ids = ids }))
+end
+
+-- The stock window opens 0.1 s after the stash's items start moving into the pack; here a move takes longer, and a window opened
+-- before they arrive counts no fuel and builds its recipe list from an empty pack. It opens when they are all in the pack.
+local function give_stash(self, id)
+    local ids, box = {}, id and get_object_by_id(id)
+    if box then
+        box:iterate_inventory_box(function(_, item) ids[#ids + 1] = item:id() end, box)
+    end
+    OLD_give_stash(self, id)
+    RemoveTimeEvent(self.obj_id, "open_stove")
+    local deadline = time_global() + 5000
+    CreateTimeEvent(self.obj_id, "open_stove", 0.1, function()
+        for _, item_id in ipairs(ids) do
+            local item = level.object_by_id(item_id)
+            if item and item:parent() and item:parent():id() ~= db.actor:id() and time_global() < deadline then return false end
+        end
+        self:OpenCookUI()
+        return true
+    end)
+    return true
+end
+
+function OnStoveReturn(data)
+    if not IIsHost() then return end
+    local actor, box = CoopManager:RpcSender(), level.object_by_id(data.stash)
+    if not box then return end
+    for _, id in ipairs(data.ids) do
+        local item = level.object_by_id(id)
+        if item then actor:transfer_item(item, box) end
+    end
+end
+
+local function harvester_box(id)
+    local box = id and level.object_by_id(id)
+    return box and box:section() == ini_sys:r_string_ex("placeable_artifact_harvester", "integrated_storage")
+end
+
+-- the artefacts standing on the harvesters, which no player may take: every machine's pickup check reads this list.
+-- A move on the host's own screen, or a player's replayed here
+local function harvester_moved(case)
+    if harvester_box(case) then
+        OnICustomScriptAction("at_furniture_patch", "OnHarvesterDisplays", ISerialize(bind_artifact_harvester.harvester_displays), false, 0)
+    end
+end
+
+local function harvester_joined(id)
+    IRpcToActor(CoopManager:Players()[id], "at_furniture_patch", "OnHarvesterDisplays", ISerialize(bind_artifact_harvester.harvester_displays))
+end
+
+-- The harvester's two item-move handlers are locals of its script, registered at game start. Sending the whole callback would run
+-- every other mod's handler again for a move the player's machine has already given them, so the host runs these two only.
+local function harvester_handler(name)
+    for index = 1, 10 do
+        local key, intercepts = debug.getupvalue(axr_main.callback_set, index)
+        if key == "intercepts" then
+            for handler in pairs(intercepts[name]) do
+                if type(handler) == "function" and debug.getinfo(handler, "S").short_src:find("bind_artifact_harvester", 1, true) then
+                    return handler
+                end
+            end
+        end
+    end
+end
+
+-- What the player moved in or out of the harvester's box: the stock checks and bookkeeping run on the host as that player.
+-- The move itself has been made on the player's machine, so a refusal gives the item back; its message reaches the player under IRunAs.
+function OnHarvesterMove(data)
+    if not IIsHost() then return end
+    local actor, item, box = CoopManager:RpcSender(), level.object_by_id(data.item), level.object_by_id(data.case)
+    if not item or not box then return end
+    local flags = { ret_value = true }
+    IRunAs(actor, nil, function()
+        harvester_handler("ActorMenu_on_item_before_move")(flags, data.case, item, data.mode, data.bag_from)
+        if flags.ret_value then
+            harvester_handler("ActorMenu_on_item_after_move")(data.case, item, data.mode, data.bag_from)
+        end
+    end)
+    if flags.ret_value then
+        harvester_moved(data.case)
+    else
+        box:transfer_item(item, actor)
+    end
+end
+
+-- The weapon rack shows a stored weapon by a second, frozen one in the world, listed in module tables that every machine's
+-- pickup and freeze checks read. The host makes and removes the shown ones and tells the lists after each.
+local function tell_rack()
+    local data = {}
+    weapon_showcase.save_state(data)
+    OnICustomScriptAction("at_furniture_patch", "OnRack", ISerialize(data), false, 0)
+end
+
+local function rack_spawn(...)
+    local id = OLD_rack_spawn(...)
+    tell_rack()
+    return id
+end
+
+local function rack_remove(...)
+    local done = OLD_rack_remove(...)
+    if done then tell_rack() end
+    return done
+end
+
+-- what a player moved in or out of a rack, as with the harvester below: the stock checks and bookkeeping run as that player
+function OnRackMove(data)
+    if not IIsHost() then return end
+    local actor, item, box = CoopManager:RpcSender(), level.object_by_id(data.item), level.object_by_id(data.case)
+    if not item or not box then return end
+    local flags = { ret_value = true }
+    IRunAs(actor, nil, function()
+        weapon_showcase.ActorMenu_on_item_before_move(flags, data.case, item, data.mode, data.bag_from)
+        if flags.ret_value then
+            weapon_showcase.ActorMenu_on_item_after_move(data.case, item, data.mode, data.bag_from)
+        end
+    end)
+    if not flags.ret_value then box:transfer_item(item, actor) end
+end
+
+function RequestFurnitureData(data)
+    if not IIsHost() then return end
+    local record = hf_obj_manager.get_data(data.id)
+    if record then
+        local wrapper = bind_hf_base.get_wrapper(data.id)
+        IRpcToActor(CoopManager:RpcSender(), "at_furniture_patch", "OnFurnitureData", ISerialize({ id = data.id, data = record, frozen = wrapper and wrapper.is_frozen }))
+    end
+end
+
+-- frozen furniture stands still and loose furniture can be pushed: the host's physics, and every window shows its state
+local function set_frozen(wrapper, frozen)
+    bind_hf_base.hf_binder_wrapper.set_frozen(wrapper, frozen)
+    OnICustomScriptAction("at_furniture_patch", "OnFrozen", ISerialize({ id = wrapper.object:id(), frozen = wrapper.is_frozen }), false, 0)
+end
+
+-- what a change of the record means to the others: the switches, not the fuel that wears every frame
+local function update_data(id, data)
+    OLD_update_data(id, data)
+    local delta = {}
+    for key, value in pairs(data) do
+        if key ~= "condition" then
+            delta[key] = value
+        end
+    end
+    if next(delta) and level.object_by_id(id) then
+        OnICustomScriptAction("at_furniture_patch", "OnFurnitureData", ISerialize({ id = id, data = delta, merge = true }), false, 0)
+    end
+end
+
+-- PEER
+
+function OnFrozen(data)
+    if IIsHost() then return end
+    host_frozen[data.id] = data.frozen
+    local wrapper = bind_hf_base.get_wrapper(data.id)
+    if wrapper then wrapper.is_frozen = data.frozen end
+end
+
+function OnFurnitureData(data)
+    if IIsHost() then
+        return
+    end
+    if data.frozen ~= nil then OnFrozen(data) end
+    if data.merge then
+        OLD_update_data(data.id, data.data)
+    else
+        hf_obj_manager.set_data(data.id, data.data)
+    end
+end
+
+-- the stock wrappers read the record of an object this machine has no data for yet (one the host has not sent, or one made by a spawn command)
+local function get_data(id)
+    return OLD_get_data(id) or {}
+end
+
+-- What the host did for the player (a stash made, items moved into the pack) reaches this machine as objects, after its answer:
+-- the window it is for opens when they are here.
+local waiting
+
+local function arrived()
+    if waiting and waiting.ready() then
+        local open = waiting.open
+        waiting = nil
+        open()
+    end
+end
+
+local function after(ready, open)
+    waiting = { ready = ready, open = open }
+    arrived()
+end
+
+local function online(id)
+    return function() return level.object_by_id(id) end
+end
+
+function OpenBox(data)
+    if not data.stash then return end
+    after(online(data.stash), function()
+        hide_hud_inventory()
+        level.object_by_id(data.stash):use(db.actor)
+    end)
+end
+
+-- The older furniture moves the stash's items into the pack and its OpenWorkshop takes no stash: the window is opened here as the newer one does, counting the stash itself.
+local function open_workshop(stash)
+    local window = ui_workshop.get_workshop_ui(nil, nil, { false, false, false, false, false }, false, stash)
+    if not window then return end
+    window:ShowDialog(true)
+    window.dlg_craft.stashId, window.dlg_upgrade.stashId, window.dlg_state.stashId, window.dlg_repair.stashId, window.stashId = stash, stash, stash, stash, stash
+end
+
+function OpenWorkshop(data)
+    local open = ui_furniture_workshop.GiveStashItemsToActor and open_workshop or ui_furniture_workshop.OpenWorkshop
+    after(online(data.stash), function() open(data.stash) end)
+end
+
+function OnCooking(data)
+    local function packed()
+        for _, id in ipairs(data.ids) do
+            local item = level.object_by_id(id)
+            if not (item and item:parent() and item:parent():id() == db.actor:id()) then return false end
+        end
+        return true
+    end
+    local function give_back(name)
+        if name ~= "UICook" then return end
+        UnregisterScriptCallback("GUI_on_hide", give_back)
+        OnICustomScriptAction("at_furniture_patch", "OnStoveReturn", ISerialize({ stash = data.stash, ids = data.ids }), true, 0)
+    end
+    after(packed, function()
+        if #data.ids > 0 then RegisterScriptCallback("GUI_on_hide", give_back) end
+        ui_stove_furniture.GUI:OpenCookUI()
+    end)
+end
+
+-- a shown weapon may arrive before its line in the lists, and the stock freezes only what is listed as it spawns
+function OnRack(data)
+    if IIsHost() then return end
+    weapon_showcase.load_state(data)
+    for _, guns in pairs(data.weapon_displays) do
+        for _, world_id in pairs(guns) do
+            local gun = level.object_by_id(world_id)
+            if gun then weapon_showcase.game_object_on_net_spawn(gun) end
+        end
+    end
+end
+
+local function rack_move(case, item, mode, bag_from)
+    local box = level.object_by_id(case)
+    if mode == "loot" and box and weapon_showcase.valid_stash[box:section()] then
+        OnICustomScriptAction("at_furniture_patch", "OnRackMove", ISerialize({ case = case, item = item:id(), mode = mode, bag_from = bag_from }), true, 0)
+    end
+end
+
+function OnHarvesterDisplays(displays)
+    if IIsHost() then return end
+    bind_artifact_harvester.harvester_load_state({ harvester_displays = displays })
+end
+
+
+local function harvester_move(case, item, mode, bag_from)
+    if harvester_box(case) then
+        OnICustomScriptAction("at_furniture_patch", "OnHarvesterMove", ISerialize({ case = case, item = item:id(), mode = mode, bag_from = bag_from }), true, 0)
+    end
+end
+
+local function game_object_on_net_spawn(object)
+    arrived()
+    if hf_furniture_types.get_type(object) ~= nil then
+        OnICustomScriptAction("at_furniture_patch", "RequestFurnitureData", ISerialize({ id = object:id() }), true, 0)
+    end
+end
+
+local function place_item(obj)
+    placing = obj:id()
+    return OLD_place_item(obj)
+end
+
+local function create_object(section, location, rotation)
+    local angle = rotation.w and rotation:to_euler_angles() or rotation
+    OnICustomScriptAction("at_furniture_patch", "OnPlace", ISerialize({ item = placing, condition = level.object_by_id(placing):condition(), section = section, x = location.x, y = location.y, z = location.z,
+        rx = angle.x, ry = angle.y, rz = angle.z }), true, 0)
+    placing = nil
+end
+
+-- the copy here stays fixed whatever the host's furniture does: a loose one would let this player walk through it
+local function peer_set_frozen(wrapper, frozen)
+    if hf_obj_manager.get_data(wrapper.object:id()).is_world_obj then return end
+    wrapper.is_frozen = frozen
+    OnICustomScriptAction("at_furniture_patch", "OnWrapperCall", ISerialize({ id = wrapper.object:id(), fn = "set_frozen", n = frozen }), true, 0)
+end
+
+local function pickup(wrapper)
+    OnICustomScriptAction("at_furniture_patch", "OnPickup", ISerialize({ id = wrapper.object:id() }), true, 0)
+    return true
+end
+
+-- every furniture class copies the base methods when it is declared, so the switch is replaced on the object itself, once it has been set down
+local function freeze_obj(id)
+    local done = OLD_freeze(id)
+    local wrapper = bind_hf_base.get_wrapper(id)
+    -- a pickup is an order to the host, whose furniture runs its class's own; a placed box has no shell and is never "done"
+    if wrapper and not IIsHost() then wrapper.pickup = pickup end
+    if done and wrapper then
+        wrapper.set_frozen = IIsHost() and set_frozen or peer_set_frozen
+        -- setting down marks the furniture frozen, also after the host has said it is loose
+        if host_frozen[id] ~= nil then wrapper.is_frozen = host_frozen[id] end
+    end
+    return done
+end
+
+local function toggle(module, fn)
+    return function(id)
+        OnICustomScriptAction("at_furniture_patch", "OnToggle", ISerialize({ id = id, module = module, fn = fn }), true, 0)
+    end
+end
+
+-- the light here shows the new fuel at once; the host spends the item and refuses a player without one
+local function refuel(self)
+    local fuel = ini_sys:r_string_ex(self.section, "fuel_section") or "charcoal"
+    if db.actor:object(fuel) then
+        OnICustomScriptAction("at_furniture_patch", "OnRefuel", ISerialize({ id = self.light_id }), true, 0)
+        bind_hf_base.get_wrapper(self.light_id).fuel = 1.0
+    else
+        actor_menu.set_msg(1, "I don't have any fuel for this.", 3)
+    end
+    self:Close()
+end
+
+-- the piano's and the radio's windows hand the piece back to the pack: the host makes the item
+local function pickup_from_window(self)
+    local record = hf_obj_manager.get_data(self.obj_id)
+    if record and record.is_world_obj then
+        actor_menu.set_msg(1, game.translate_string("st_reject_pickup_world_obj"), 3)
+    else
+        pickup(bind_hf_base.get_wrapper(self.obj_id))
+    end
+    self:Close()
+end
+
+local function actor_on_net_destroy()
+    radio_states, waiting, placing = {}, nil, nil
+end
+
+function Patch()
+    if not placeable_furniture or not bind_hf_base or not ui_furniture_light or not hf_obj_manager or not bind_table_fan or not hf_furniture_types then return end
+    RegisterScriptCallback("actor_on_net_destroy", actor_on_net_destroy)
+    hf_obj_manager.get_data = get_data
+    bind_hf_base.freeze_obj = freeze_obj
+    if IIsHost() then
+        hf_obj_manager.update_data = update_data
+        if weapon_showcase then
+            weapon_showcase.spawn_displayed_item = rack_spawn
+            weapon_showcase.remove_displayed_item = rack_remove
+        end
+        if ui_stove_furniture then ui_stove_furniture.UICookStove.GiveStashToActor = give_stash end
+        if placeable_radio then
+            placeable_radio.placeable_radio_wrapper.update = radio_update
+            RegisterScriptCallback("coop_player_joined", radio_joined)
+        end
+        if bind_artifact_harvester then
+            RegisterScriptCallback("ActorMenu_on_item_after_move", harvester_moved)
+            RegisterScriptCallback("coop_player_joined", harvester_joined)
+        end
+        return
+    end
+    if weapon_showcase then
+        -- the stock load makes the shown weapons anew: here that removes the host's and is refused its own
+        weapon_showcase.respawn_weapon_displays = RETURN_TRUE
+        UnregisterScriptCallback("ActorMenu_on_item_after_move", weapon_showcase.ActorMenu_on_item_after_move)
+        RegisterScriptCallback("ActorMenu_on_item_after_move", rack_move)
+    end
+    bind_table_fan.toggle_fan = toggle("bind_table_fan", "toggle_fan")
+    placeable_furniture.func_place_item = place_item
+    placeable_furniture.create_object = create_object
+    ui_furniture_light.toggle_light = toggle("ui_furniture_light", "toggle_light")
+    ui_furniture_light.UIFurnitureLight.Refuel = refuel
+    if hf_monkeypatches then
+        -- its Take All on an emptied stash releases the object and makes the item with this machine's alife, and a release made here does not reach the host's object: the item is paid and the stash stays
+        hf_monkeypatches.alife_release = function(se_obj)
+            OnICustomScriptAction("at_furniture_patch", "OnStashTaken", ISerialize({ id = se_obj.id }), true, 0)
+        end
+        hf_monkeypatches.alife_create_item = NOP
+    end
+    RegisterScriptCallback("game_object_on_net_spawn", game_object_on_net_spawn)
+    RegisterScriptCallback("actor_on_item_take", arrived)
+    if ui_furniture_workshop and bind_workshop_furniture then
+        -- the window's button calls this, and in some builds of the mod a short press on the bench does so directly
+        ui_furniture_workshop.UseWorkshop = function(id)
+            OnICustomScriptAction("at_furniture_patch", "OnWorkshopRequest", ISerialize({ id = id, use = true }), true, 0)
+        end
+        -- one build of the mod has no such function: its button does the work in the method itself
+        ui_furniture_workshop.UIFurnitureWorkshop.UseWorkshop = function(self)
+            ui_furniture_workshop.UseWorkshop(self.obj_id)
+            self:Close()
+        end
+        ui_furniture_workshop.UIFurnitureWorkshop.AccessStash = function(self)
+            OnICustomScriptAction("at_furniture_patch", "OnWorkshopRequest", ISerialize({ id = self.obj_id }), true, 0)
+            self:Close()
+        end
+    end
+    if bind_alarm_system then bind_alarm_system.toggle_alarm_system = toggle("bind_alarm_system", "toggle_alarm_system") end
+    if ui_furniture_piano then ui_furniture_piano.UIFurniturePiano.Pickup = pickup_from_window end
+    if placeable_radio then
+        placeable_radio.UIFurnitureRadio.Pickup = pickup_from_window
+        placeable_radio.placeable_radio_wrapper.update = radio_peer_update
+        for _, name in ipairs({ "action_radio_start", "action_radio_stop", "action_radio_v_up", "action_radio_v_down", "action_radio_ch" }) do
+            placeable_radio.placeable_radio_wrapper[name] = function(self, n)
+                OnICustomScriptAction("at_furniture_patch", "OnWrapperCall", ISerialize({ id = self.object:id(), fn = name, n = n }), true, 0)
+                -- the window shows a channel change by what this returns
+                return name == "action_radio_ch" and self.radio_state and self.radio_selected ~= n
+            end
+        end
+    end
+    if bind_artifact_harvester then
+        bind_artifact_harvester.open_harvester_stash = function(id)
+            OnICustomScriptAction("at_furniture_patch", "OnHarvesterStash", ISerialize({ id = id }), true, 0)
+        end
+        -- its binder runs here as on the host, but its production, stash and display are the host's: nothing is made or released here
+        bind_artifact_harvester.alife_create, bind_artifact_harvester.alife_create_item = NOP, NOP
+        bind_artifact_harvester.alife_release, bind_artifact_harvester.alife_release_id = NOP, NOP
+        RegisterScriptCallback("ActorMenu_on_item_after_move", harvester_move)
+    end
+    if ui_stove_furniture then
+        -- the stock window's own steps: UseCook goes through GetStashObj
+        ui_stove_furniture.UICookStove.GetStashObj = function(self)
+            OnICustomScriptAction("at_furniture_patch", "OnStoveCook", ISerialize({ id = self.obj_id }), true, 0)
+        end
+        ui_stove_furniture.access_inventory = function(obj)
+            OnICustomScriptAction("at_furniture_patch", "OnStoveStash", ISerialize({ id = obj:id() }), true, 0)
+        end
+    end
+end

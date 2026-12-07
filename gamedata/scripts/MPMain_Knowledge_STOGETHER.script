@@ -1,0 +1,227 @@
+-- MPMain_Knowledge_STOGETHER: encyclopedia unlocks belong to the whole group; the stock tab only unlocks for the machine that read the article. The routes the group has learned are on every map.
+
+local declared = {} -- section -> true, every article and note the encyclopedia ltx lists
+local shown = {} -- section -> true, the unlocks this machine already told its player about; a second path to the same unlock stays silent
+local OLD_unlock = {
+    unlock_article = ui_pda_encyclopedia_tab.unlock_article,
+    unlock_note = ui_pda_encyclopedia_tab.unlock_note,
+}
+local OLD_unlock_all = {
+    unlock_all_articles = ui_pda_encyclopedia_tab.unlock_all_articles,
+    unlock_all_notes = ui_pda_encyclopedia_tab.unlock_all_notes,
+}
+local OLD_open_route = txr_routes.open_route
+local OLD_scan_route = txr_routes.scan_route
+local OLD_map_reset = item_map_kit.UIMapKit.Reset
+
+local function is_note(section)
+    return section:find("encyclopedia__notes", 1, true) ~= nil
+end
+
+local function restore_loaded()
+    shown = {}
+    local tab = ui_pda_encyclopedia_tab
+    for section in pairs(tab.locked_articles) do tab.locked_articles[section] = nil end
+    for section in pairs(tab.locked_notes) do tab.locked_notes[section] = nil end
+    tab.parse_categories()
+end
+
+local function held(section)
+    if is_note(section) then
+        return ui_pda_encyclopedia_tab.is_unlocked_note(section)
+    end
+    return ui_pda_encyclopedia_tab.is_unlocked_article(section)
+end
+
+-- what the stock unlock does besides opening the article in the guide and showing the notification
+local function unlock_quietly(section)
+    local tab, note = ui_pda_encyclopedia_tab, is_note(section)
+    if next(note and tab.locked_notes or tab.locked_articles) == nil then return false end
+    if note then
+        tab.locked_notes[section], tab.unlocked_notes[section] = nil, true
+    else
+        tab.locked_articles[section], tab.unlocked_articles[section] = nil, true
+    end
+    game_statistics.increment_statistic(note and "notes" or "articles")
+    return true
+end
+
+local function apply(section, quiet)
+    if held(section) or shown[section] then return false end
+    shown[section] = true
+    if quiet then return unlock_quietly(section) end
+    return OLD_unlock[is_note(section) and "unlock_note" or "unlock_article"](section)
+end
+
+local function announce(section)
+    if IIsHost() then
+        OnICustomScriptAction("MPMain_Knowledge_STOGETHER", "OnKnowledgeUnlock", ISerialize({ section = section }), false, 0)
+    else
+        OnICustomScriptAction("MPMain_Knowledge_STOGETHER", "OnAnnounceKnowledge", ISerialize({ section = section }), true, 0)
+    end
+end
+
+function OnAnnounceKnowledge(data)
+    if not IIsHost() then return end
+    if apply(data.section) then announce(data.section) end
+end
+
+function OnKnowledgeUnlock(data)
+    if IIsHost() then return end
+    apply(data.section)
+end
+
+local function known_sections()
+    local known = {}
+    for section in pairs(declared) do if held(section) then known[#known + 1] = section end end
+    return known
+end
+
+local function known(names)
+    for _, name in ipairs(names) do
+        if mlr_utils.load_var("routes_" .. name) then return true end
+    end
+    return false
+end
+
+local function learn(names)
+    local fresh = not known(names)
+    for _, name in ipairs(names) do
+        mlr_utils.save_var("routes_" .. name, true)
+    end
+    for a, row in pairs(txr_routes.routes) do
+        for b, route in pairs(row) do
+            if known(route) then txr_routes.register_map(a, b) end
+        end
+    end
+    return fresh
+end
+
+local function learn_maps(maps, quiet)
+    for _, map in ipairs(maps) do
+        if not game_statistics.actor_anomaly_maps[map] then
+            game_statistics.actor_anomaly_maps[map] = true
+            if not quiet then utils_xml.set_msg("st_new_anomaly_map", true) end
+        end
+    end
+end
+
+-- HOST
+
+local function open_route(map_1, map_2, no_msg)
+    local names = txr_routes.get_route(map_1, map_2)
+    if not names then
+        return
+    end
+    local fresh = not known(names)
+    OLD_open_route(map_1, map_2, true)
+    learn(names)
+    txr_routes.register_map(map_1, map_2)
+    if fresh and no_msg ~= true then
+        IRunAs(CoopManager:Players()[0], nil, txr_routes.msg_route, map_1, map_2)
+    end
+    OnICustomScriptAction("MPMain_Knowledge_STOGETHER", "OnRoutes", ISerialize({ names = names, a = map_1, b = map_2, quiet = no_msg == true }), false, 0)
+end
+
+function OnOpenRoute(data)
+    if not IIsHost() then return end
+    IRunAs(CoopManager:RpcSender(), nil, txr_routes.open_route, data.a, data.b, data.quiet)
+end
+
+function OnOpenMap(data)
+    if not IIsHost() then return end
+    local item = level.object_by_id(data.id)
+    if not item then return end
+    local map = ini_sys:r_string_ex(item:section(), "use_map")
+    local short = map and txr_routes.get_map(map)
+    if not short or not txr_routes.routes[short] then return end
+    learn_maps({ map }, false)
+    for other in pairs(txr_routes.routes[short]) do
+        txr_routes.open_route(short, other)
+    end
+    OnICustomScriptAction("MPMain_Knowledge_STOGETHER", "OnRoutes", ISerialize({ maps = { map } }), false, 0)
+end
+
+-- PEER
+
+function OnRoutes(data)
+    if IIsHost() then
+        return
+    end
+    local fresh = learn(data.names or {})
+    learn_maps(data.maps or {}, data.quiet)
+    if data.a then
+        txr_routes.register_map(data.a, data.b)
+        if fresh and not data.quiet then
+            txr_routes.msg_route(data.a, data.b)
+        end
+    end
+end
+
+local function open_route_request(map_1, map_2, no_msg)
+    OnICustomScriptAction("MPMain_Knowledge_STOGETHER", "OnOpenRoute", ISerialize({ a = map_1, b = map_2, quiet = no_msg == true }), true, 0)
+end
+
+local function map_reset(self, obj, section)
+    local result = OLD_map_reset(self, obj, section)
+    if obj and IsItem("map", section or obj:section()) then
+        local data = { id = obj:id() }
+        if IIsHost() then OnOpenMap(data)
+        else OnICustomScriptAction("MPMain_Knowledge_STOGETHER", "OnOpenMap", ISerialize(data), true, 0) end
+    end
+    return result
+end
+
+local function scan_route(name)
+    if not IIsHost() then return mlr_utils.load_var("routes_" .. name) == true end
+    local had = mlr_utils.load_var("routes_" .. name)
+    local result = OLD_scan_route(name)
+    if result and not had then
+        OnICustomScriptAction("MPMain_Knowledge_STOGETHER", "OnRoutes", ISerialize({ names = { name }, quiet = true }), false, 0)
+    end
+    return result
+end
+
+function Patch()
+    local ini = ini_file("plugins\\encyclopedia.ltx")
+    for i = 0, ini:line_count("encyclopedia") - 1 do
+        local _, category = ini:r_line("encyclopedia", i, "", "")
+        for j = 0, ini:line_count(category) - 1 do
+            local _, section = ini:r_line(category, j, "", "")
+            declared[section] = true
+        end
+    end
+
+    local function unlock(section)
+        -- the host's own player is told as the host; a peer is told by its machine from the announcement, never over the wire as well
+        local learned
+        if IIsHost() and db.actor:id() ~= 0 then
+            learned = IRunAs(CoopManager:Players()[0], nil, apply, section)
+        else
+            learned = apply(section)
+        end
+        if learned then announce(section) end
+        return learned
+    end
+    ui_pda_encyclopedia_tab.unlock_article = unlock
+    ui_pda_encyclopedia_tab.unlock_note = unlock
+    for _, name in ipairs({ "unlock_all_articles", "unlock_all_notes" }) do
+        ui_pda_encyclopedia_tab[name] = function(...)
+            local before = {}
+            for _, section in ipairs(known_sections()) do before[section] = true end
+            local result = OLD_unlock_all[name](...)
+            for _, section in ipairs(known_sections()) do
+                if not before[section] then announce(section) end
+            end
+            return result
+        end
+    end
+    RegisterScriptCallback("on_game_load", restore_loaded)
+    txr_routes.scan_route = scan_route
+    item_map_kit.UIMapKit.Reset = map_reset
+    if IIsHost() then
+        txr_routes.open_route = open_route
+    else
+        txr_routes.open_route = open_route_request
+    end
+end

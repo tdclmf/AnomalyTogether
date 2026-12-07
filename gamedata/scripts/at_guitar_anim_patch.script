@@ -1,0 +1,21 @@
+-- Guitar Animation (GAMMA) in co-op: its first-person motions are seen by nobody else, so the instrument items start the third-person scene; a model that cannot play the scene keeps the mod's motion.
+local OLD_guitar = guitar_anim and guitar_anim.play_guitar_anim
+local OLD_harmonica = harmonica_anim and harmonica_anim.play_harmonica_anim
+
+local function use_guitar(obj)
+    local _, started = zone_actions.play_instrument("guitar", obj:section())
+    if not started then return OLD_guitar(obj) end
+    return false
+end
+
+local function use_harmonica(obj)
+    local _, started = zone_actions.play_instrument("harmonica", obj:section())
+    if not started then return OLD_harmonica(obj) end
+    return false
+end
+
+function Patch()
+    if not guitar_anim then return end
+    guitar_anim.play_guitar_anim = use_guitar
+    if harmonica_anim then harmonica_anim.play_harmonica_anim = use_harmonica end
+end

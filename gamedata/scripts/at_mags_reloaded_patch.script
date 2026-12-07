@@ -1,0 +1,237 @@
+-- Mags Reloaded: the rounds of a magazine or weapon are the provider's record of the item; its player changes it in his own pack and reports it to the host with the item.
+
+local MAGAZINE = "mag"
+local RIG = "at_arena_rig"
+
+local OLD_set_data = magazine_binder and magazine_binder.set_data
+local OLD_update = magazine_binder and magazine_binder.magazine_binder.update
+local OLD_get_total_carried = magazine_binder and magazine_binder.get_total_carried
+local OLD_eject = magazines and magazines.eject_magazine
+local OLD_busy = magazines and magazines.action_in_progress
+
+-- The engine asks before consuming loose rounds: the provider loads a weapon from its magazines.
+function ManagedReload(weapon)
+    if not magazine_binder then return false end
+    local holder = weapon:parent()
+    return holder ~= nil and IsPlayer(holder:id()) and not weapon:weapon_in_grenade_mode()
+        and magazine_binder.is_supported_weapon(weapon) or false
+end
+
+local function reload_time_event(module, event, delay, fn, ...)
+    if module == "ver_reload_sound" and event == "set_ammo_elapsed" then
+        local weapon = level.object_by_id((...))
+        if weapon and ManagedReload(weapon) then return end
+    end
+    return CreateTimeEvent(module, event, delay, fn, ...)
+end
+
+-- a magazine or weapon a peer carries is that peer's to keep
+local function held_by_peer(item)
+    local carrier = item:parent()
+    return carrier ~= nil and carrier:id() ~= db.actor:id() and IsPlayer(carrier:id())
+end
+
+local function read(item)
+    -- the host gives an item nobody has looked at the record the provider gives it on first sight, so that no peer makes its own.
+    -- A magazine a peer made and holds is the peer's: the host's blank record would travel back and wipe the rounds the peer put in it
+    if IIsHost() and not held_by_peer(item) then
+        if IsWeapon(item) then
+            magazine_binder.is_supported_weapon(item)
+        elseif magazine_binder.is_magazine(item) and not magazine_binder.get_data(item:id()) then
+            magazine_binder.create_mag_data(item:id(), item:section(), false)
+        end
+    end
+    return magazine_binder.get_data(item:id())
+end
+
+-- what the host or the previous holder said is not sent back
+local function write(item, record)
+    MPMain_Items_STOGETHER.Remember(MAGAZINE, item:id(), record or {})
+    OLD_set_data(item:id(), record)
+end
+
+-- the host answers for what it carries and for what nobody carries (a corpse's weapon, a trader's stock): its changes reach the peers; a peer answers only for its own pack
+local function set_data(id, record)
+    OLD_set_data(id, record)
+    local item = level.object_by_id(id)
+    local carrier = item and item:parent()
+    if not carrier or not (IIsHost() and not held_by_peer(item) or carrier:id() == db.actor:id()) then return end
+    MPMain_Items_STOGETHER.SyncIfChanged(MAGAZINE, item, record or {})
+end
+
+-- a corpse's weapon is the host's: its magazine comes out there, into the corpse, as it does for the host's own player
+function OnEjectRequest(data)
+    if not IIsHost() then return end
+    local weapon = level.object_by_id(data.id)
+    if weapon then IRunAs(CoopManager:RpcSender(), nil, OLD_eject, weapon) end
+end
+
+local function eject(weapon)
+    local carrier = weapon:parent()
+    if IIsHost() or not carrier or carrier:id() == db.actor:id() then return OLD_eject(weapon) end
+    OnICustomScriptAction("at_mags_reloaded_patch", "OnEjectRequest", ISerialize({ id = weapon:id() }), true, 0)
+end
+
+-- host: the binder sets a magazine's condition from its rounds, or to 0.999 while its carrier trades (a trader refuses a red one).
+-- A magazine a peer carries is set by that peer's machine, which knows its trade: a second writer here flickers it between the two.
+-- The binder returns before it sets anything until last_update (its 500 ms timer) has passed.
+local function update(self, delta)
+    if held_by_peer(self.object) then
+        self.last_update = time_global() + 500
+    end
+    return OLD_update(self, delta)
+end
+
+-- The loadout is the player's own record and the magazines' rounds are the world's: a magazine of the dead body, gone with it, is still on the
+-- loadout a new body loads. The provider drops it when its server object unregisters, which a peer's body never sees; its size read fails on it.
+local function get_total_carried(exact)
+    local carried = {}
+    magazine_binder.get_carried_mags(carried)
+    for id in pairs(carried) do
+        if not magazine_binder.get_mag_property(id, "section") then magazine_binder.toggle_carried_mag(id) end
+    end
+    return OLD_get_total_carried(exact)
+end
+
+-- stowing the pack on the arena empties the loadout, so what was in it is written down first and put back as the magazines come back
+local function coop_arena_gear_stowed()
+    local carried, ids = {}, {}
+    magazine_binder.get_carried_mags(carried)
+    for id in pairs(carried) do ids[#ids + 1] = tostring(id) end
+    save_var(db.actor, RIG, #ids > 0 and table.concat(ids, ",") or nil)
+end
+
+local function coop_arena_gear_back(item)
+    local rig = tostring(load_var(db.actor, RIG) or "")
+    if not rig:find("%f[%d]" .. item:id() .. "%f[%D]") or magazine_binder.is_carried_mag(item:id()) then return end
+    magazine_binder.update_loadout_slots()
+    magazine_binder.toggle_carried_mag(item:id())
+end
+
+-- the provider's own fill of the fight gear's magazines may come before the outfit that holds them is worn, so the fight puts them in once it begins
+local function coop_arena_gear_ready()
+    magazine_binder.update_loadout_slots()
+    db.actor:iterate_inventory(function(_, item)
+        if magazine_binder.is_magazine(item) and not magazine_binder.is_carried_mag(item:id()) then
+            magazine_binder.toggle_carried_mag(item:id())
+        end
+    end, nil)
+end
+
+-- a new character gets the magazines the provider gives a new game (its own function, as for the starting weapons); each is loaded with
+-- rounds of its caliber out of the loose ones of the kit and put on the loadout as it reaches the pack (the loadout drops what is not there yet)
+local fresh, boxes = {}, {}
+
+local SIZE_ORDER = { large = 1, medium = 2, small = 3 }
+
+-- a loadout slot of a larger size takes a smaller magazine but not the other way round: the new body's magazines are put in biggest first
+local function carry_by_size()
+    magazine_binder.update_loadout_slots()
+    local mags = {}
+    db.actor:iterate_inventory(function(_, item)
+        if magazine_binder.is_magazine(item) and magazine_binder.get_data(item:id()) then
+            if magazine_binder.is_carried_mag(item:id()) then magazine_binder.toggle_carried_mag(item:id()) end
+            mags[#mags + 1] = item:id()
+        end
+    end, nil)
+    table.sort(mags, function(first, second)
+        local a = SIZE_ORDER[magazine_binder.get_size(first)] or SIZE_ORDER.small
+        local b = SIZE_ORDER[magazine_binder.get_size(second)] or SIZE_ORDER.small
+        if a ~= b then return a < b end
+        return first < second
+    end)
+    for _, id in ipairs(mags) do magazine_binder.toggle_carried_mag(id) end
+end
+
+local OUTFIT_SLOT = 7
+local DRESS_POLL_SECS, DRESS_WAIT_MS = 0.5, 15000
+
+-- as in the arena fight: the suit is on first and its loadout slots take the magazines; a backpack is not part of every kit, so it is not waited for
+local function carry_when_dressed()
+    local deadline = time_global() + DRESS_WAIT_MS
+    CreateTimeEvent("at_azazel_mags", "dressed" .. time_global(), DRESS_POLL_SECS, function()
+        if time_global() < deadline and not db.actor:item_in_slot(OUTFIT_SLOT) then return false end
+        carry_by_size()
+        return true
+    end)
+end
+
+local function mag_taken(item)
+    local mag = fresh[item:id()]
+    if not mag then return end
+    fresh[item:id()] = nil
+    local caliber = {}
+    for _, section in ipairs(magazine_binder.get_magazine_caliber(mag)) do caliber[section] = true end
+    local record = magazine_binder.create_mag_data(item:id(), mag, false)
+    local need = SYS_GetParam(2, mag, "max_mag_size")
+    local ammo
+    for _, box in ipairs(boxes) do
+        local source = need > 0 and not box.gone and level.object_by_id(box.id)
+        local have = source and (ammo or box.section) == box.section and caliber[box.section] and source:ammo_get_count() or 0
+        if have > 0 then
+            ammo = box.section
+            local take = math.min(need, have)
+            need = need - take
+            for _ = 1, take do stack.push(record.loaded, ammo) end
+            if take == have then
+                box.gone = true
+                alife_release_id(box.id)
+            else
+                source:ammo_set_count(have - take)
+            end
+        end
+    end
+    set_data(item:id(), record)
+    if not next(fresh) then carry_when_dressed() end
+end
+
+local function coop_kit_worn()
+    boxes = {}
+    db.actor:iterate_inventory(function(_, item)
+        if IsAmmo(item) then boxes[#boxes + 1] = { id = item:id(), section = item:section() } end
+    end, nil)
+    for se, section in pairs(mags_patches.default_mags()) do fresh[se.id] = section end
+    db.actor:iterate_inventory(function(_, item) mag_taken(item) end, nil)
+    carry_when_dressed()
+end
+
+function Patch()
+    if not magazine_binder or not magazines or not stack then return end
+    if mags_patches then
+        RegisterScriptCallback("coop_kit_worn", coop_kit_worn)
+        RegisterScriptCallback("actor_on_item_take", mag_taken)
+        RegisterScriptCallback("actor_on_net_destroy", function() fresh, boxes = {}, {} end)
+    end
+    MPMain_Items_STOGETHER.Declare(MAGAZINE, read, write)
+    magazine_binder.set_data, magazines.set_mag_data = set_data, set_data
+    magazine_binder.get_total_carried = get_total_carried
+    if not IIsHost() then
+        -- the provider registered its eject action with the function it had then: it is registered again with ours
+        custom_functor_autoinject.add_functor("mags_load", magazines.check_eject_magazine, magazines.check_eject_magazine, nil, eject, true)
+        -- what the provider makes in another inventory (a retool of a held weapon) comes to this pack: a peer cannot create into another one
+        magazines.alife_create_item = function(section, _, ...) return alife_create_item(section, db.actor, ...) end
+    end
+    -- these keep their own copy of the function
+    if magazines_loot then magazines_loot.set_data = set_data end
+    if mags_patches then
+        mags_patches.set_data = set_data
+        -- the tooltip took its own copy of the loadout count at load
+        mags_patches.get_total_carried = get_total_carried
+        -- GAMMA's missing-record tooltip fallback calls this alias without defining it
+        mags_patches.print_err = magazines.print_err
+    end
+    if ver_dynamic_reload_speeds then
+        ver_dynamic_reload_speeds.CreateTimeEvent = reload_time_event
+        -- the provider's sound veto is about its own player's hud sounds
+        UnregisterScriptCallback("on_before_play_hud_sound", ver_dynamic_reload_speeds.remove_sound)
+        RegisterScriptCallback("actor_on_before_play_hud_sound", ver_dynamic_reload_speeds.remove_sound)
+    end
+    RegisterScriptCallback("coop_arena_gear_stowed", coop_arena_gear_stowed)
+    RegisterScriptCallback("coop_arena_gear_back", coop_arena_gear_back)
+    RegisterScriptCallback("coop_arena_gear_ready", coop_arena_gear_ready)
+    if IIsHost() then
+        magazine_binder.magazine_binder.update = update
+        -- what the host runs for another player is not held back by a reload in its own hands
+        magazines.action_in_progress = function() return db.actor:id() == 0 and OLD_busy() end
+    end
+end

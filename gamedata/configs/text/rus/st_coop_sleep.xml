@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+
+	<string id="st_coop_sleep_blocked">
+		<text>Никто пока не спит:</text>
+	</string>
+	<string id="st_coop_sleep_waiting">
+		<text>Ожидание: каждый игрок должен добраться до безопасного укрытия и согласиться на сон.</text>
+	</string>
+	<string id="st_coop_sleep_busy">
+		<text>Сон уже предложен другим игроком.</text>
+	</string>
+	<string id="st_coop_sleep_no_shelter">
+		<text>находится вне безопасного укрытия</text>
+	</string>
+	<string id="st_coop_sleep_bleeding">
+		<text>кровоточит</text>
+	</string>
+	<string id="st_coop_sleep_irradiated">
+		<text>находится под облучением</text>
+	</string>
+	<string id="st_coop_sleep_bleeding_irradiated">
+		<text>кровоточит и находится под облучением</text>
+	</string>
+	<string id="st_coop_sleep_downed">
+		<text>обезвижен</text>
+	</string>
+	<string id="st_coop_sleep_dead">
+		<text>мёртв</text>
+	</string>
+	<string id="st_coop_sleep_asleep">
+		<text>уже спит</text>
+	</string>
+	<string id="st_coop_sleep_silent">
+		<text>не ответил</text>
+	</string>
+
+	<string id="st_coop_sleep_consent">
+		<text>Спать вместе? Сон начнётся, когда все игроки будут в безопасных укрытиях и согласятся. При выходе из укрытия запрос продолжит ждать.</text>
+	</string>
+	<string id="st_coop_sleep_declined">
+		<text>отказался спать</text>
+	</string>
+
+	<string id="st_coop_sleep_waiting_safe">
+		<text>Сон запрошен. Ожидание, пока вы доберётесь до безопасного укрытия. Запрос остаётся активным, пока вы вне безопасной зоны.</text>
+	</string>
+
+	<string id="st_coop_sleep_waiting_consent">
+		<text>Вы в безопасном месте. Ожидаются согласие и укрытие остальных игроков.</text>
+	</string>
+
+
+</string_table>

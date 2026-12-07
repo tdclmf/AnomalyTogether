@@ -1,0 +1,36 @@
+-- Artefact condition: whoever holds an artefact rolls and keeps its condition, everyone else copies it; the melter's empowering changes a peer's own items, which it tells the host.
+
+local OLD_update = zz_item_artefact and item_artefact.artefact_binder.update
+local OLD_empower = grok_artefacts_melter and grok_artefacts_melter.UIRepair.OnRepair
+
+local function binder_update(self, delta)
+    local holder = self.object:parent()
+    local rolls_here = holder and holder:id() == db.actor:id() or not (holder and IsPlayer(holder:id())) and IIsHost()
+    if not rolls_here then
+        zz_item_artefact.cond_t[self.object:id()] = self.object:condition()
+    end
+    return OLD_update(self, delta)
+end
+
+-- the artefact's new condition and the uses spent on the support item and the melter
+local function empower(self)
+    local ids = { self.obj:id() }
+    for _, cell in ipairs({ self.CC[1], self.CC[2] }) do
+        local item = cell:GetCell_Selected(true)
+        if item then ids[#ids + 1] = item:id() end
+    end
+    OLD_empower(self)
+    for _, id in ipairs(ids) do
+        local item = level.object_by_id(id)
+        if item then item:net_sync() end
+    end
+end
+
+function Patch()
+    if zz_item_artefact then
+        item_artefact.artefact_binder.update = binder_update
+    end
+    if grok_artefacts_melter and not IIsHost() then
+        grok_artefacts_melter.UIRepair.OnRepair = empower
+    end
+end

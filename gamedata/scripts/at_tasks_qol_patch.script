@@ -1,0 +1,8 @@
+-- Tasks QoL Pack: its task modules write their news and details in a time event of their own, like the vanilla tasks: the core runs them with the string ids kept.
+
+function Patch()
+    if not IIsHost() then return end
+    MPMain_Tasks_STOGETHER.ShareTimeEvents({
+        "tasks_brain_game", "tasks_hold_the_ground", "tasks_intercept_artifact", "tasks_no_step_back", "tasks_nta_stash", "tasks_the_living_fire",
+    })
+end

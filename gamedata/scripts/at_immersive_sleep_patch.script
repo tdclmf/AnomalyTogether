@@ -1,0 +1,15 @@
+-- Immersive Sleep (actor_status_sleep.get_last_sleep): the provider's sleep button turns a rested player away, and a player who agreed to the party's sleep sleeps with it.
+
+local SLEEPY_ENOUGH = 5000
+
+local OLD_coop_sleep = MPMain_SurgeManager_STOGETHER.OnCoopSleep
+
+local function coop_sleep(data)
+    actor_status_sleep.last_sleep = math.max(actor_status_sleep.get_last_sleep(), SLEEPY_ENOUGH)
+    return OLD_coop_sleep(data)
+end
+
+function Patch()
+    if not actor_status_sleep.get_last_sleep then return end
+    MPMain_SurgeManager_STOGETHER.OnCoopSleep = coop_sleep
+end

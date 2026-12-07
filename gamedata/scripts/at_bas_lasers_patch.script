@@ -1,0 +1,88 @@
+-- Weapon lasers: the engine draws a laser for every player from his weapon and his settings; each player says what his laser is, and the host passes it on to the others.
+
+-- BaS laser control is Laser Settings' zzz_bas_laser_control, with a look per weapon, or the original one that Pizza's Ultimate Sight
+-- ships as zzz_bas_laser_control_mcm, where every laser looks the same
+local tuned = zzz_bas_laser_control and zzz_bas_laser_control.set_laser and zzz_bas_laser_control
+local provider = tuned or zzz_bas_laser_control_mcm
+local OLD_set_laser = provider and provider.set_laser
+local states = {} -- host: each player's lit laser, for a player who joins later
+local lit = false -- this player's laser is on
+
+local function apply(id, state)
+    CoopManager:laser_set(id, state.weapon, state.on, vector():set(state.a[1], state.a[2], state.a[3]), vector():set(state.s[1], state.s[2], state.s[3]))
+end
+
+-- HOST
+
+-- a player's laser, from the player himself or from the host's own call
+function SetLaser(state)
+    if not IIsHost() then return end
+    state.id = CoopManager:RpcSender():id()
+    states[state.id] = state.on and state or nil
+    CoopManager:rpc_all("at_bas_lasers_patch", "OnLaser", ISerialize(state))
+end
+
+local function coop_player_joined(id)
+    local player = CoopManager:Players()[id]
+    for _, state in pairs(states) do
+        IRpcToActor(player, "at_bas_lasers_patch", "OnLaser", ISerialize(state))
+    end
+end
+
+local function coop_player_left(id)
+    states[id] = nil
+    CoopManager:rpc_all("at_bas_lasers_patch", "OnLaser", ISerialize({ id = id, on = false, weapon = 0, a = { 0, 0, 0 }, s = { 0, 0, 0 } }))
+end
+
+-- EVERYONE
+
+function OnLaser(state)
+    if state.id ~= db.actor:id() then apply(state.id, state) end
+end
+
+-- the weapon's laser as this player has it set up
+local function describe(on)
+    local weapon = db.actor:active_item()
+    if not on then
+        return { on = false, weapon = weapon and weapon:id() or 0, a = { 0, 0, 0 }, s = { 0, 0, 0 } }
+    end
+    if not tuned then
+        return { on = true, weapon = weapon:id(), a = { 1, 1, 0 }, s = { 1, 1, 0 } }
+    end
+    local config = tuned.get_weapon_cfg(weapon:section())
+    return { on = true, weapon = weapon:id(),
+        a = { config.brightness * (tuned.opt_dist_bright and 1 or -1), config.beam_brightness, config.hue },
+        s = { config.dot_size, config.beam_size * (tuned.opt_dist_size and 1 or -1), 0 } }
+end
+
+local function publish(on)
+    lit = on
+    local state = describe(on)
+    if IIsHost() then
+        SetLaser(state)
+    else
+        OnICustomScriptAction("at_bas_lasers_patch", "SetLaser", ISerialize(state), true, 0)
+    end
+end
+
+-- the provider lights a laser only for a weapon that has one
+local function set_laser(on_off, ...)
+    OLD_set_laser(on_off, ...)
+    publish(on_off ~= 0 and db.actor:active_item() ~= nil)
+end
+
+-- the provider puts its own laser out when the slot changes, and lights it again if the new weapon has one
+local function actor_on_changed_slot()
+    if lit then publish(false) end
+end
+
+function Patch()
+    if not OLD_set_laser then return end
+    provider.set_laser = set_laser
+    RegisterScriptCallback("actor_on_changed_slot", actor_on_changed_slot)
+    RegisterScriptCallback("actor_on_net_destroy", function() CoopManager:laser_clear() end)
+    if IIsHost() then
+        RegisterScriptCallback("coop_player_joined", coop_player_joined)
+        RegisterScriptCallback("coop_player_left", coop_player_left)
+    end
+end

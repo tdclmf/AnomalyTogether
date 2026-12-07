@@ -1,0 +1,108 @@
+-- New Tasks (iTheon): the scenarios run once on the host as the player they belong to; the blast warning and the faction change reach the machines of the players.
+
+local OLD_skyfall_hit = tasks_skyfall and tasks_skyfall.physic_object_on_hit_callback
+local OLD_set_comm = gameplay_disguise.set_comm
+local OLD_mystery_hint = tasks_mystery_of_the_swamps and tasks_mystery_of_the_swamps.actor_on_update
+local OLD_explosions = tasks_mirage and tasks_mirage.start_explosions_loop
+local OLD_baba_take = tasks_baba_yaga and tasks_baba_yaga.actor_on_item_take
+
+local warning, warning_particles, warning_sound -- peer: the place and end of the blast warning that is on
+
+-- stock knows a player's hit by the section "actor"; a peer's actor is mp_actor
+local PLAYER_HITTER = { section = function() return "actor" end }
+
+-- HOST
+
+local function start_explosions_loop()
+    OLD_explosions()
+    CoopManager:rpc_all("at_new_tasks_patch", "OnExplosionWarning", ISerialize({ position = db.actor:position() }))
+end
+
+local function baba_yaga_item_take(actor, item)
+    IRunAs(actor, nil, OLD_baba_take, item)
+end
+
+local function mystery_npc_on_use(corpse, actor)
+    IRunAs(actor, nil, tasks_mystery_of_the_swamps.npc_on_use, corpse, actor)
+end
+
+-- the barman's hint waits for someone in the Bar visitors' zone, which stock reads for the host's own actor only
+local HINT_CHECK_MS = 400
+local next_hint_check = 0
+
+local function mystery_hint_update()
+    if has_alife_info("task_mystery_of_the_swamps_barman_hint_sent") or time_global() < next_hint_check then return end
+    next_hint_check = time_global() + HINT_CHECK_MS
+    for _, player in pairs(CoopManager:Players()) do
+        IRunAs(player, nil, OLD_mystery_hint)
+        if has_alife_info("task_mystery_of_the_swamps_barman_hint_sent") then return end
+    end
+end
+
+local function skyfall_hit(object, damage, direction, who, bone)
+    if who and IsPlayer(who:id()) then return IRunAs(who, nil, OLD_skyfall_hit, object, damage, direction, PLAYER_HITTER, bone) end
+    return OLD_skyfall_hit(object, damage, direction, who, bone)
+end
+
+-- the disguise and the default faction live on the machine of the player they belong to
+local function set_comm(comm)
+    if IsActorLocal(db.actor) then return OLD_set_comm(comm) end
+    IRpcToActor(db.actor, "at_new_tasks_patch", "OnCoverBlown", "")
+end
+
+-- PEER
+
+function OnCoverBlown()
+    gameplay_disguise.set_comm(gameplay_disguise.get_default_comm())
+end
+
+-- the glow and the rumble before each Mirage blast are the host's actor_on_update, so they reach the host's screen only: a peer plays them for the 6 seconds the host's timer waits
+function OnExplosionWarning(data)
+    if IIsHost() then return end
+    warning_particles = warning_particles or particles_object("anomaly2\\bold_idle")
+    warning_sound = warning_sound or xr_sound.get_safe_sound_object("anomaly\\gravi_rumble1")
+    warning_particles:stop()
+    warning_sound:stop()
+    warning = { position = vector():set(data.position[1], data.position[2], data.position[3]), stop_at = time_global() + 6000 }
+end
+
+local function stop_warning()
+    warning = nil
+    if warning_particles then
+        warning_particles:stop()
+        warning_sound:stop()
+    end
+end
+
+local function warning_update()
+    if not warning then return end
+    if time_global() >= warning.stop_at then return stop_warning() end
+    if not warning_particles:playing() then warning_particles:play_at_pos(warning.position) end
+    if not warning_sound:playing() then warning_sound:play_at_pos(db.actor, warning.position) end
+end
+
+function Patch()
+    if not tasks_mirage or not tasks_baba_yaga or not tasks_skyfall or not tasks_urgent_orders or not tasks_intercept_artifact or not tasks_nta_stash or not tasks_mystery_of_the_swamps then return end
+    if not IIsHost() then
+        RegisterScriptCallback("actor_on_update", warning_update)
+        RegisterScriptCallback("actor_on_net_destroy", stop_warning)
+        return
+    end
+
+    -- the item a task asks for is in the private state of its scenario, which the host reads to find the player who holds it
+    local item_ids = MPMain_Tasks_STOGETHER.task_item_id
+    item_ids.intercept_artifact_task_status_functor = function(id) local r = tasks_intercept_artifact.state[id]; return r and r.artifact_id end
+    item_ids.nta_stash_task_status_functor = function(id) local r = tasks_nta_stash.state[id]; return r and r.target_id end
+
+    tasks_mirage.start_explosions_loop = start_explosions_loop
+    -- the stock take callback is the host's own player; the others come as coop events
+    RegisterScriptCallback("coop_actor_on_item_take", baba_yaga_item_take)
+    RegisterScriptCallback("coop_npc_on_use", mystery_npc_on_use)
+    tasks_mystery_of_the_swamps.actor_on_update = mystery_hint_update
+    tasks_urgent_orders.get_actor_true_community = function() return MPMain_ClientState_STOGETHER.DefaultFaction(db.actor) end
+
+    UnregisterScriptCallback("physic_object_on_hit_callback", OLD_skyfall_hit)
+    tasks_skyfall.physic_object_on_hit_callback = skyfall_hit
+    RegisterScriptCallback("physic_object_on_hit_callback", skyfall_hit)
+    gameplay_disguise.set_comm = set_comm
+end

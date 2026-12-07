@@ -1,0 +1,470 @@
+-- Options page of Anomaly Together: server settings, the host's rules, presentation and world markers; the GAMMA options menu has no place for them and no idea which are the host's to edit.
+
+local MARKERS_PREFIX = "anomaly_together/world_markers/"
+local GAME_PATH = "anomaly_together/at_game"
+local VOICE_PATH = "anomaly_together/at_voice"
+
+local OLD_cache_value = ui_options.UIOptions.CacheValue
+local OLD_callback_button = ui_options.UIOptions.Callback_Button
+local OLD_callback_input = ui_options.UIOptions.Callback_Input
+local OLD_callback_list = ui_options.UIOptions.Callback_List
+local OLD_get_default_value = ui_options.UIOptions.GetDefaultValue
+local OLD_init_opt_coder = ui_options.init_opt_coder
+local OLD_on_accept = ui_options.UIOptions.On_Accept
+local OLD_on_cancel = ui_options.UIOptions.On_Cancel
+local OLD_on_keyboard = ui_options.UIOptions.OnKeyboard
+local OLD_register_button = ui_options.UIOptions.Register_Button
+local OLD_register_list = ui_options.UIOptions.Register_List
+local OLD_reset_opt = ui_options.UIOptions.Reset_opt
+local OLD_update = ui_options.UIOptions.Update
+local markers_pending = {} -- edits to marker options, committed with the rest on accept
+local REVIVE_PATH = "anomaly_together/at_revive"
+local revive_mode
+
+local function host_editable()
+    return not level.present() or IIsHost()
+end
+
+-- difficulty and economy cannot be touched by accident while a change of them would end the session.
+-- The stock menu deep-copies an opened tree, precondition included: it is given a setter, as holding the tree itself recurses forever
+local function difficulty_open(show, stock, warning)
+    local open = stock[1](unpack(stock, 2))
+    show(open and "st_at_invictus_options_hidden" or warning)
+    return open and not MPMain_Progression_STOGETHER.protection_active()
+end
+
+local function outcome_free()
+    return not MPMain_Downed_STOGETHER.outcome_owned_by_mode()
+end
+
+local function revive_mode_in(...)
+    local mode = outcome_free() and tonumber(revive_mode or get_console_cmd(0, "coop_downed_mode")) or 4
+    for _, shown in ipairs({ ... }) do
+        if shown == mode then
+            return true
+        end
+    end
+    return false
+end
+
+local function outcome_content()
+    local content = {}
+    for mode = 0, 4 do
+        content[#content + 1] = { tostring(mode), game.translate_string("st_at_downed_mode_" .. mode) }
+    end
+    return content
+end
+
+-- WORLD MARKER SETTINGS
+
+local function key_name(code)
+    local name = dik_to_keyname(tonumber(code) or 0, true)
+    return name ~= "" and name or "DIK " .. tostring(code)
+end
+
+local function is_bindable(name)
+    return not name:find("^DIK ") and name:sub(1, 1) ~= "<"
+end
+
+local function key_choices(saved)
+    local entries, seen = {}, {}
+    for code = 1, 255 do
+        local name = key_name(code)
+        if is_bindable(name) then
+            entries[#entries + 1] = { tostring(code), name }
+            seen[code] = true
+        end
+    end
+    if tonumber(saved) and not seen[tonumber(saved)] then
+        entries[#entries + 1] = { tostring(saved), key_name(saved) }
+    end
+    return entries
+end
+
+local function task_mode_content()
+    return { { "0", game.translate_string("st_world_markers_disabled") }, { "1", game.translate_string("st_world_markers_some") }, { "2", game.translate_string("st_world_markers_enabled") } }
+end
+
+local function saved_marker(id, default)
+    local kind = type(default) == "string" and 0 or type(default) == "boolean" and 1 or 2
+    local value = axr_main.config:r_value("options", MARKERS_PREFIX .. id, kind, default)
+    return tonumber(value) or value
+end
+
+-- one entry per world_markers setting, in the order of the live editor
+local MARKERS_LAYOUT = {
+    { "marker_opacity", "track" }, { "show_pda_tasks", "list" }, { "task_marker_size", "track" }, { "task_text_size", "track" },
+    { "task_show_distance", "check" }, { "show_task_description", "list" }, { "personal_key", "key" }, { "personal_marker_size", "track" },
+    { "personal_text_size", "track" }, { "personal_show_distance", "check" }, { "personal_r", "input" }, { "personal_g", "input" },
+    { "personal_b", "input" }, { "temporary_key", "key" }, { "temporary_lifetime", "track" }, { "temporary_marker_size", "track" },
+    { "temporary_text_size", "track" }, { "temporary_show_distance", "check" }, { "temporary_show_owner", "check" },
+    { "team_key", "key" }, { "team_marker_size", "track" }, { "team_text_size", "track" }, { "team_show_distance", "check" },
+    { "team_auto_color", "check" }, { "team_r", "input" }, { "team_g", "input" }, { "team_b", "input" },
+}
+
+local function marker_hint(id)
+    local group = id:find("^team_") and "together" or "general"
+    return "world_markers_" .. group .. "_" .. id
+end
+
+local function marker_option(id, kind)
+    local main = world_markers_main
+    local item = { id = id, hint = marker_hint(id), def = main.setting_default(id) }
+    local function current()
+        return saved_marker(id, item.def)
+    end
+    if kind == "key" or kind == "list" then
+        item.type, item.val, item.no_str, item.def = "list", 0, true, tostring(item.def)
+        item.content = kind == "key" and key_choices(current()) or { task_mode_content }
+        item.curr = { function() return tostring(current()) end }
+    elseif kind == "input" then
+        item.type, item.val, item.min, item.max, item.def = "input", 0, main.setting_limit(id, "min"), main.setting_limit(id, "max"), tonumber(item.def) or 0
+        item.curr = { current }
+    elseif kind == "track" then
+        item.type, item.val = "track", 2
+        item.min, item.max, item.step = main.setting_limit(id, "min"), main.setting_limit(id, "max"), main.setting_limit(id, "step")
+        item.curr = { current }
+    else
+        item.type, item.val = "check", 1
+        item.curr = { current }
+    end
+    return item
+end
+
+local function markers_page()
+    local page = { id = "world_markers", sh = true, gr = {} }
+    page.gr[1] = { id = "configure_in_game", type = "button", hint = "world_markers_configure_in_game",
+        precondition = { function() return level.present() end }, functor_ui = { world_markers_main.open_live_config } }
+    for _, entry in ipairs(MARKERS_LAYOUT) do
+        page.gr[#page.gr + 1] = marker_option(entry[1], entry[2])
+    end
+    return page
+end
+
+-- edits to marker options land in the options section when the page is accepted
+local function commit_markers()
+    for path, value in pairs(markers_pending) do
+        axr_main.config:w_value("options", path, tonumber(value) or value)
+    end
+    axr_main.config:save()
+    markers_pending = {}
+end
+
+-- CHAT KEY: a button that waits for the next key; the key is the stock "Chat" binding (kb_chat), the same one as in Controls
+
+local chosen_chat_key -- the key picked on this page and not yet applied; 0 clears the binding
+
+local function apply_chat_key()
+    local key = chosen_chat_key
+    chosen_chat_key = nil
+    if key == nil then return end
+    if key == 0 then
+        exec_console_cmd("unbind chat")
+        exec_console_cmd("unbind_sec chat")
+    else
+        exec_console_cmd("bind chat " .. dik_to_keyname(key, false))
+    end
+    exec_console_cmd("cfg_save")
+end
+
+local function key_caption(self, path, opt, key, capturing)
+    local id = (path .. "_" .. opt):gsub("/", "_")
+    local caption = self._Cap[id]
+    local label = capturing and game.translate_string("st_at_chat_key_capture")
+        or tonumber(key) == 0 and game.translate_string("st_at_chat_key_unassigned") or key_name(key)
+    caption:TextControl():SetText(game.translate_string("ui_mm_" .. id) .. ": " .. label)
+end
+
+local function key_finish(self, key)
+    local capture = self.key_capture
+    if not capture then
+        return
+    end
+    self.key_capture = nil
+    local path, opt, v = unpack(capture)
+    if key == nil then
+        key = self:GetCurrentValue(path, opt, v)
+    else
+        self:CacheValue(path, opt, key, v)
+        if path == VOICE_PATH and key ~= 0 then
+            local other = opt == "near_key" and "radio_key" or "near_key"
+            local other_option = self:GetOption(path .. "/" .. other)
+            if self:GetCurrentValue(path, other, other_option) == key then
+                self:CacheValue(path, other, 0, other_option)
+                key_caption(self, path, other, 0, false)
+            end
+        end
+    end
+    key_caption(self, path, opt, key, false)
+end
+
+-- Before deleting option rows, park keyboard capture on a live edit owned by the options dialog itself.
+-- Attached before it is hidden: hiding an edit tells its parent it lost the keyboard, and a parentless edit has none.
+local function release_keyboard(dialog)
+    if not dialog.keyboard_sink then
+        dialog.keyboard_sink = CUIEditBox()
+        dialog.keyboard_sink:SetAutoDelete(false)
+        dialog:AttachChildKeepOwner(dialog.keyboard_sink)
+        dialog.keyboard_sink:Show(false)
+    end
+    dialog.keyboard_sink:CaptureFocus(true)
+    dialog.keyboard_sink:CaptureFocus(false)
+end
+
+-- IMMERSIVE STALKER: the integrated mod's settings; the keys and choices are stored as text
+
+local function key_option(id, default)
+    return { id = id, type = "list", val = 0, no_str = true, def = tostring(default), content = key_choices(default) }
+end
+
+local function check_option(id)
+    return { id = id, type = "check", val = 1, def = true }
+end
+
+local function track_option(id, min, max, step, default)
+    return { id = id, type = "track", val = 2, min = min, max = max, step = step, prec = step < 1 and 2 or 0, def = default }
+end
+
+local function immersive_page()
+    local profiles = { { "0", "auto" }, { "1", "stalker" }, { "2", "bandit" }, { "3", "army" }, { "4", "dolg" }, { "5", "freedom" },
+        { "6", "monolith" }, { "7", "csky" }, { "8", "ecolog" }, { "9", "killer" } }
+    local profile_content, language_content = {}, {}
+    for i, entry in ipairs(profiles) do
+        profile_content[i] = { entry[1], game.translate_string("ui_mcm_zone_actions_voice_profile_lst_" .. entry[2]) }
+    end
+    for i, name in ipairs({ "auto", "rus", "eng" }) do
+        language_content[i] = { tostring(i - 1), game.translate_string("ui_mcm_zone_actions_text_language_lst_" .. name) }
+    end
+    return { id = "at_immersive", sh = true, gr = {
+        key_option("key", DIK_keys.DIK_I),
+        { id = "text_language", type = "list", val = 0, no_str = true, def = "0", content = language_content },
+        { id = "voice_profile", type = "list", val = 0, no_str = true, def = "0", content = profile_content },
+        key_option("exit_key", DIK_keys.DIK_END),
+        key_option("view_key", DIK_keys.DIK_SCROLL),
+        check_option("joke_reactions"), check_option("npc_joke_reactions"), check_option("combat_voice_auto"), check_option("panic_voice_auto"), check_option("psy_voice_auto"),
+        check_option("npc_olr_everyday"), check_option("disable_voiced_actor"), check_option("hit_voice_auto"),
+        check_option("voice_indicator"), check_option("exit_indicator"), check_option("thoughts_enabled"),
+        track_option("thought_volume", 0, 0.5, 0.01, 0.12), track_option("voice_volume", 0, 1, 0.05, 0.7),
+        track_option("menu_volume", 0, 1, 0.05, 0.25), track_option("volume", 0, 1, 0.05, 0.7),
+        track_option("camera_sensitivity", 0.25, 2, 0.05, 1), track_option("camera_smoothing", 0, 0.35, 0.01, 0.12),
+    } }
+end
+
+local function options_group()
+    local game_options = {
+        { id = "name", type = "input", val = 0, cmd = "net_player_name", def = "" },
+        { id = "nameplates", type = "list", val = 0, def = "all", no_str = true,
+            content = { { "all", game.translate_string("st_at_nameplates_all") }, { "no_names", game.translate_string("st_at_nameplates_no_names") },
+                { "off", game.translate_string("st_at_nameplates_off") } } },
+        { id = "port", precondition = { host_editable }, type = "input", val = 2, min = 10000, max = 65535, cmd = "coop_sv_port", def = 44139 },
+        { id = "max_players", precondition = { host_editable }, type = "track", val = 2, min = 2, max = 32, step = 1, cmd = "coop_sv_max_players", def = 4 },
+        { id = "password", precondition = { host_editable }, type = "input", val = 0, cmd = "coop_sv_password", def = "" },
+        { id = "steam", precondition = { host_editable }, type = "check", val = 1, cmd = "coop_sv_steam", bool_to_num = true, def = true },
+        { id = "revive_medkit_order", type = "list", val = 0, def = "cheap", no_str = true,
+            content = { { "cheap", game.translate_string("st_at_revive_medkit_cheap") }, { "expensive", game.translate_string("st_at_revive_medkit_expensive") } } },
+        { id = "allow_pvp", type = "check", val = 1, cmd = "coop_allow_pvp", bool_to_num = true, def = true },
+        { id = "chat_key", type = "button", keybind = true, val = 2, def = 21, curr = { bind_to_dik, key_bindings.kCHAT }, functor = { apply_chat_key } },
+        { id = "steam_app", type = "list", val = 0, cmd = "coop_steam_app", def = "spacewar", restart = true, no_str = true,
+            content = { { "spacewar", "Spacewar (480)" }, { "call_of_pripyat", "S.T.A.L.K.E.R.: Call of Pripyat (41700)" } } },
+        { id = "discord", type = "check", val = 1, cmd = "discord_status", def = true },
+        { id = "reward_mode", precondition = { host_editable }, type = "list", val = 0, def = "split", no_str = true,
+            content = { { "split", game.translate_string("st_at_reward_mode_split") }, { "all", game.translate_string("st_at_reward_mode_all") },
+                { "single", game.translate_string("st_at_reward_mode_single") } } },
+        { id = "reward_split", precondition = { host_editable }, type = "check", val = 1, def = false },
+        { id = "arena_split", precondition = { host_editable }, type = "check", val = 1, def = false },
+        { id = "arena_scale", precondition = { host_editable }, type = "check", val = 1, def = true },
+        { id = "azazel_party", precondition = { host_editable }, type = "check", val = 1, def = false },
+        { id = "transfer_mode", type = "list", val = 0, cmd = "coop_transfer_force", precondition = { host_editable }, no_str = true,
+            def = tostring(tonumber(get_console_cmd(0, "coop_transfer_force")) or 0),
+            content = { { "1", game.translate_string("st_at_transfer_immediate") }, { "0", game.translate_string("st_at_transfer_everyone_near") } } },
+        { id = "show_build", type = "check", val = 1, cmd = "coop_show_build", bool_to_num = true, def = true },
+        { id = "network_stats", type = "check", val = 1, cmd = "coop_show_network_stats", bool_to_num = true, def = false },
+        { id = "client_saves", precondition = { host_editable }, type = "check", val = 1, cmd = "coop_client_save_requests", bool_to_num = true, def = true },
+        { id = "invictus_protection", precondition = { host_editable }, type = "check", val = 1, cmd = "coop_invictus_protection", bool_to_num = true, def = false },
+    }
+
+    local group = { id = "anomaly_together", gr = {
+        { id = "at_game", sh = true, gr = game_options },
+        { id = "at_voice", sh = true, gr = {
+            { id = "enabled", type = "check", val = 1, cmd = "coop_voice", bool_to_num = true, def = true },
+            { id = "input", type = "list", val = 0, cmd = "coop_voice_input", no_str = true, def = "default" },
+            { id = "denoise", type = "check", val = 1, cmd = "coop_voice_denoise", bool_to_num = true, def = true },
+            { id = "activation", type = "list", val = 0, cmd = "coop_voice_activation", no_str = true, def = "0", content = {
+                { "0", game.translate_string("st_at_voice_activation_none") },
+                { "1", game.translate_string("st_at_voice_activation_near") },
+                { "2", game.translate_string("st_at_voice_activation_all") },
+            } },
+            { id = "sensitivity", type = "track", val = 2, min = 1, max = 100, step = 1, prec = 0, cmd = "coop_voice_sensitivity", def = 50 },
+            { id = "near_key", type = "button", keybind = true, val = 2, cmd = "coop_voice_near_key", def = DIK_keys.DIK_F6 },
+            { id = "radio_key", type = "button", keybind = true, val = 2, cmd = "coop_voice_radio_key", def = DIK_keys.DIK_F7 },
+            { id = "volume", type = "track", val = 2, min = 0, max = 100, step = 1, prec = 0, cmd = "coop_voice_volume", def = 100 },
+        } },
+        { id = "at_revive", sh = true, precondition = { host_editable }, output = "st_at_options_host_owned", gr = {
+            { id = "mode", precondition = { outcome_free }, type = "list", val = 0, cmd = "coop_downed_mode", def = "4", no_str = true,
+                content = outcome_content() },
+            { id = "mode_ironman", precondition = { MPMain_Downed_STOGETHER.outcome_owned_by_mode }, type = "desc", text = "st_at_downed_mode_ironman" },
+            { id = "autorevive_secs", precondition = { revive_mode_in, 2, 3, 4 }, type = "track", val = 2, min = 5, max = 600, step = 5, cmd = "coop_autorevive_secs", def = 20 },
+            { id = "invuln_secs", precondition = { revive_mode_in, 4 }, type = "track", val = 2, min = 0, max = 60, step = 1, cmd = "coop_downed_invuln_secs", def = 10 },
+            { id = "revive_secs", precondition = { revive_mode_in, 2, 3, 4 }, type = "track", val = 2, min = 1, max = 30, step = 1, cmd = "coop_revive_secs", def = 5 },
+            { id = "medkit", precondition = { revive_mode_in, 2, 3, 4 }, type = "check", val = 1, cmd = "coop_revive_medkit", bool_to_num = true, def = true },
+            { id = "revive_health", precondition = { revive_mode_in, 0, 2, 3, 4 }, type = "track", val = 2, min = 0.05, max = 1, step = 0.05, prec = 2, cmd = "coop_revive_health", def = 0.35 },
+            { id = "reload_secs", precondition = { revive_mode_in, 1, 4 }, type = "track", val = 2, min = 3, max = 120, step = 1, cmd = "coop_death_reload_secs", def = 12 },
+        } },
+    } }
+    group.gr[#group.gr + 1] = immersive_page()
+    group.gr[#group.gr + 1] = markers_page()
+    group.gr[#group.gr + 1] = MPMain_Update_STOGETHER.OptionsPage()
+    return group
+end
+
+function Patch()
+    local options = ui_options.UIOptions
+
+    ui_options.init_opt_coder = function(...)
+        local group = options_group()
+        local index = #ui_options.options + 1
+        for i, option in ipairs(ui_options.options) do
+            if option.id == group.id then
+                index = i
+                break
+            end
+        end
+        ui_options.options[index] = group
+        for _, option in ipairs(ui_options.options) do
+            if option.id == "gameplay" then
+                for _, tree in ipairs(option.gr) do
+                    -- a stock script runs this again over the same tree
+                    if (tree.id == "economy_diff" or tree.id == "gameplay_diff") and tree.precondition[1] ~= difficulty_open then
+                        tree.precondition = { difficulty_open, function(text) tree.output = text end, tree.precondition, tree.output }
+                    end
+                end
+            end
+        end
+        return OLD_init_opt_coder(...)
+    end
+
+    options.Register_Button = function(self, xml, handler, path, opt, v, flags)
+        local result = OLD_register_button(self, xml, handler, path, opt, v, flags)
+        if v.keybind then
+            key_caption(self, path, opt, self:GetValue(path, opt, v, flags), false)
+        end
+        if path:find("^anomaly_together/") then
+            return result + self._Cap[(path .. "_" .. opt):gsub("/", "_")]:GetWndPos().y
+        end
+        return result
+    end
+    options.Callback_Button = function(self, ctrl, path, opt, v)
+        if v.keybind then
+            key_finish(self, nil)
+            self.key_capture = { path, opt, v }
+            key_caption(self, path, opt, nil, true)
+            return
+        end
+        return OLD_callback_button(self, ctrl, path, opt, v)
+    end
+    options.OnKeyboard = function(self, dik, action)
+        if not self.key_capture then
+            return OLD_on_keyboard(self, dik, action)
+        end
+        if action == ui_events.WINDOW_KEY_PRESSED then
+            local name = key_name(dik)
+            if dik == DIK_keys.DIK_ESCAPE then
+                key_finish(self, nil)
+            elseif dik == DIK_keys.DIK_DELETE then
+                key_finish(self, 0)
+            elseif dik ~= DIK_keys.DIK_RETURN and dik ~= DIK_keys.DIK_NUMPADENTER and dik > 0 and dik <= 255
+                and is_bindable(name) then
+                key_finish(self, dik)
+            end
+        end
+        return true
+    end
+
+    options.Reset_opt = function(self, ...)
+        release_keyboard(self)
+        self.key_capture = nil
+        return OLD_reset_opt(self, ...)
+    end
+
+    options.Register_List = function(self, xml, handler, path, opt, v, flags)
+        if path == VOICE_PATH and opt == "input" then
+            local current = self:GetCurrentValue(path, opt, v)
+            local inputs = CoopManager:voice_inputs()
+            table.insert(inputs, 1, { "default", game.translate_string("st_at_voice_input_default") })
+            if current ~= "" and current ~= "default" then
+                local found = false
+                for _, input in ipairs(inputs) do
+                    if input[1] == current then
+                        found = true
+                        break
+                    end
+                end
+                if not found then
+                    inputs[#inputs + 1] = { current, game.translate_string("st_at_voice_input_unavailable") }
+                end
+            end
+            v.content = inputs
+        end
+        return OLD_register_list(self, xml, handler, path, opt, v, flags)
+    end
+    options.Callback_List = function(self, ctrl, path, opt, v)
+        local result = OLD_callback_list(self, ctrl, path, opt, v)
+        if path == REVIVE_PATH and opt == "mode" then
+            revive_mode = self:GetCurrentValue(path, opt, v)
+            self.revive_rebuild = true
+        end
+        return result
+    end
+    options.Update = function(self, ...)
+        OLD_update(self, ...)
+        MPMain_Update_STOGETHER.OnDialogUpdate(self)
+        if self.revive_rebuild then
+            self.revive_rebuild = nil
+            self:Reset_opt(self.last_curr_tree, self.last_path)
+        end
+    end
+
+    -- the marker defaults come from world_markers_main and stay separate from the saved choice
+    options.GetDefaultValue = function(self, path, opt, v)
+        if path == "anomaly_together/world_markers" then
+            return type(v.def) == "table" and exec(unpack(v.def)) or v.def
+        end
+        return OLD_get_default_value(self, path, opt, v)
+    end
+    options.Callback_Input = function(self, ctrl, path, opt, v)
+        if path == GAME_PATH and v.val == 0 and ctrl:GetText() == "" then
+            self:CacheValue(path, opt, "", v)
+            return
+        end
+        return OLD_callback_input(self, ctrl, path, opt, v)
+    end
+    options.CacheValue = function(self, path, opt, value, v)
+        if path == GAME_PATH and opt == "chat_key" then chosen_chat_key = value end
+        local result = OLD_cache_value(self, path, opt, value, v)
+        if (path .. "/" .. opt):sub(1, #MARKERS_PREFIX) == MARKERS_PREFIX then
+            markers_pending[path .. "/" .. opt] = value
+        end
+        return result
+    end
+
+    options.On_Accept = function(self, ...)
+        key_finish(self, nil)
+        commit_markers()
+        revive_mode = nil
+        local result = OLD_on_accept(self, ...)
+        chosen_chat_key = nil
+        return result
+    end
+    options.On_Cancel = function(self, ...)
+        release_keyboard(self)
+        self.key_capture = nil
+        chosen_chat_key = nil
+        markers_pending = {}
+        revive_mode = nil
+        return OLD_on_cancel(self, ...)
+    end
+
+    ui_options.init_opt_base()
+end
+
+on_xml_read = Patch

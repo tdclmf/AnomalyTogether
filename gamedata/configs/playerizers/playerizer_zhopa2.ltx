@@ -1,0 +1,8 @@
+; как устроен этот файл и как добавить своё: _readme.ltx в этой папке
+; Z.H.O.P.A. ALIFE: the mod takes the NPC of a speaker pair by comparing with db.actor; the host runs a client's dialog with db.actor swapped to the client, so the host actor (id 0) was taken for the NPC. Here db.actor is the player nearest the first speaker, the host actor itself
+[zhopa2_squad_dialogue]
+npc_speaker = first_speaker:position()
+
+; the looter that is an actor is no looter: any player, not the host actor alone
+[zhopa2_loot]
+managed_stalker_squad_for_looter

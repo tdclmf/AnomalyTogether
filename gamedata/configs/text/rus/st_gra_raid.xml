@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+	<string id="st_gra_lobby_eyebrow"><text>Рейд</text></string>
+	<string id="st_gra_lobby_squad"><text>ОТРЯД</text></string>
+	<string id="st_gra_lobby_you"><text>(вы)</text></string>
+	<string id="st_gra_lobby_ready"><text>Готов</text></string>
+	<string id="st_gra_lobby_arrived"><text>Не готов</text></string>
+	<string id="st_gra_lobby_loading"><text>Загружается</text></string>
+	<string id="st_gra_lobby_progress"><text>Готовность отряда</text></string>
+	<string id="st_gra_lobby_countdown"><text>Старт через</text></string>
+	<string id="st_gra_lobby_seconds"><text>%d с</text></string>
+	<string id="st_gra_lobby_button_ready"><text>ГОТОВ</text></string>
+	<string id="st_gra_lobby_button_cancel"><text>ОТМЕНИТЬ ГОТОВНОСТЬ</text></string>
+	<string id="st_gra_lobby_button_home"><text>В УБЕЖИЩЕ</text></string>
+	<string id="st_gra_lobby_home_confirm"><text>Отменить рейд и вернуть группу в убежище?</text></string>
+	<string id="st_gra_raid_locked"><text>Идёт рейд. Присоединиться могут только его участники.</text></string>
+	<string id="st_gra_lobby_hint_downed"><text>Enter — готов</text></string>
+	<string id="st_gra_travel_refused"><text>%s отказался от перехода</text></string>
+	<string id="st_gra_raid_exited"><text>Вы покинули рейд, ждём остальных</text></string>
+	<string id="st_gra_raid_exited_other"><text>%s покинул рейд</text></string>
+	<string id="st_gra_lab_exited"><text>Вы вышли из подземелья, ждём остальных</text></string>
+	<string id="st_gra_lab_exited_other"><text>%s вышел из подземелья</text></string>
+</string_table>

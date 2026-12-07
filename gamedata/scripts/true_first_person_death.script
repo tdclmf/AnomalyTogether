@@ -1,0 +1,92 @@
+-- True first person death: the fade is the local player's own death; it must not start for another player, and it must give back the volumes it took.
+
+local EFFECTOR_ID = 10005
+local EFFECTOR_TIME = 15000 -- the fade is about half of it in practice
+local EFFECTOR_MIN = 0.005
+local CHECK_MS = 5000
+local SOUND_FADE_UNTIL = 0.6
+
+local started_at, volume, music_volume
+
+function getFpCamEffectorId()
+    return EFFECTOR_ID
+end
+
+function fadeToBlack()
+    level.set_snd_volume(0)
+    level.set_music_volume(0)
+    level.set_pp_effector_factor(EFFECTOR_ID, 1)
+end
+
+-- the volumes the fade started from come back, not a fixed 1
+function reset()
+    level.set_snd_volume(volume)
+    level.set_music_volume(music_volume)
+end
+
+function stopCam()
+    RemoveTimeEvent("true_first_person_death", "checkCam")
+    if started_at then
+        reset()
+        level.remove_pp_effector(EFFECTOR_ID)
+        RemoveUniqueCall(updateCam)
+    end
+    started_at = nil
+end
+
+function updateCam()
+    if not db.actor then
+        stopCam()
+        return true
+    end
+
+    local k = math.min(1, normalize(time_global(), started_at, started_at + EFFECTOR_TIME) + EFFECTOR_MIN)
+    if k == 1 then
+        fadeToBlack()
+        return false
+    end
+
+    -- the sound fades out first
+    local sound = math.max(0, 1 - normalize(k, 0, SOUND_FADE_UNTIL))
+    level.set_snd_volume(volume * sound)
+    level.set_music_volume(music_volume * sound)
+
+    -- pulsating
+    level.set_pp_effector_factor(EFFECTOR_ID, math.sin(k * (math.pi / 2) * 48) / 30 + k)
+    return false
+end
+
+function startCam()
+    volume, music_volume = get_console():get_float("snd_volume_eff"), get_console():get_float("snd_volume_music")
+    level.add_pp_effector("black_infinite.ppe", EFFECTOR_ID, true)
+    level.set_pp_effector_factor(EFFECTOR_ID, EFFECTOR_MIN)
+    started_at = time_global()
+    AddUniqueCall(updateCam)
+end
+
+-- the local actor's death; a remote or downed player never reaches this callback
+function checkCam()
+    RemoveTimeEvent("true_first_person_death", "checkCam")
+    CreateTimeEvent("true_first_person_death", "checkCam", 0, function(started)
+        if not get_console_cmd(1, "first_person_death") or time_global() - started > CHECK_MS then
+            return true
+        end
+        if db.actor:alive() then
+            return false
+        end
+        startCam()
+        return true
+    end, time_global())
+end
+
+function on_game_start()
+    RegisterScriptCallback("actor_on_before_death", checkCam)
+    RegisterScriptCallback("actor_on_net_destroy", stopCam)
+    RegisterScriptCallback("on_level_changing", stopCam)
+    RegisterScriptCallback("main_menu_on_init", function()
+        if started_at then reset() end
+    end)
+    RegisterScriptCallback("main_menu_on_quit", function()
+        if started_at then stopCam() end
+    end)
+end

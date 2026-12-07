@@ -1,0 +1,158 @@
+-- MPMain_Client_STOGETHER: clients do not simulate the world; without these stubs a client would spawn, release and warfare-tick its own copy of everything the host owns.
+
+local HOST_ONLY_CALLBACKS = ini_file("coop_host_only.ltx")
+local OLD_callback_set = axr_main.callback_set
+local host_only = {}
+
+local function unregister_host_only(name)
+    local provider = _G[name]
+    if not provider then return end
+    for callback, fn in pairs(utils_data.collect_section(HOST_ONLY_CALLBACKS, name, true)) do
+        local handler = provider[fn]
+        -- Some modules publish an API table and keep their unlocalized handlers in the script environment.
+        if not handler and provider.on_game_start then
+            handler = rawget(getfenv(provider.on_game_start), fn)
+        end
+        if handler then
+            UnregisterScriptCallback(callback, handler)
+            host_only[callback] = host_only[callback] or {}
+            host_only[callback][handler] = true
+        end
+    end
+end
+
+local function register_client_callback(name, handler)
+    if host_only[name] and host_only[name][handler] then return end
+    return OLD_callback_set(name, handler)
+end
+
+function Patch()
+    -- Native mirrored CSEs are passive: their Lua classes must not schedule host ALife jobs.
+    for _, name in ipairs({ "create_squad",
+        "create_squad_at_named_location", "remove_squad", "setup_squad_and_group",
+        "fill_start_position", "set_actor_community", "get_squad_target" }) do
+        sim_board.simulation_board[name] = NOP
+    end
+    for _, name in ipairs({ "register_delayed_npc", "init_npc_after_load", "register_npc", "unregister_npc" }) do
+        smart_terrain.se_smart_terrain[name] = NOP
+    end
+    for _, name in ipairs({ "set_squad_sympathy", "set_squad_relation",
+        "specific_update", "generic_update", "get_script_target", "check_online_status", "check_invulnerability",
+        "set_location_types", "on_reach_target", "remove_squad", "remove_npc", "on_npc_death",
+        "assign_squad_member_to_smart", "assign_smart", "add_new_member_forced", "add_squad_member", "create_npc" }) do
+        sim_squad_scripted.sim_squad_scripted[name] = NOP
+    end
+    death_manager.create_release_item = NOP
+    death_manager.create_item = NOP
+    death_manager.try_spawn_ammo = NOP
+    death_manager.spawn_cosmetics = NOP
+    death_manager.set_weapon_drop_condition = NOP
+    death_manager.decide_items_to_keep = NOP
+    death_manager.simulate_death_drops = NOP
+    death_manager.on_game_start = NOP
+    treasure_manager.try_spawn_treasure = NOP
+    guaranteed_loot.check = NOP
+    guaranteed_loot.npc_on_use = NOP
+    guaranteed_loot.on_game_start = NOP
+    item_money.actor_on_loot_money = NOP
+    ui_inventory.UIInventory.npc_on_use = NOP
+    ui_inventory.UIInventory.physic_object_on_use_callback = NOP
+    xr_logic.create_items = NOP
+    xr_logic.spawn_items = NOP
+    xrs_rnd_npc_loadout.create_item_on_npc = NOP
+    xr_box.ph_item_box.spawn_items = NOP
+    xr_box.create_items = NOP
+    xr_box.create_obligatory_items = NOP
+    game_setup.try_spawn_world_item = NOP
+    game_setup.bar_medic_remove_stuff = NOP
+    game_setup.darkscape_remove_physics_objects = NOP
+    game_setup.freedom_medic_fix = NOP
+    -- the host picks a field's layer and spawns its artefacts
+    bind_anomaly_zone.force_spawn_artefacts = NOP
+    bind_anomaly_zone.anomaly_zone_binder.spawn_artefact_randomly = NOP
+    bind_anomaly_zone.anomaly_zone_binder.turn_off = NOP
+    bind_anomaly_field.dyn_anomalies_refresh = NOP
+    bind_anomaly_field.dyn_anomalies_suffle = NOP
+    bind_anomaly_field.dyn_anomalies_update = NOP
+    bind_anomaly_field.dyn_anomalies_spawn = NOP
+    bind_anomaly_field.load_state = NOP
+    release_body_manager.Crelease_body.clear = NOP
+    release_item_manager.clear = NOP
+    release_npc_inventory.clean_npc_inv = NOP
+    sr_crow_spawner.crowkiller.check_for_spawn_new_crow = NOP
+    sr_monster.fake_monster.set_positions = NOP
+    -- dialogs and companion setup call these effects directly, past the condition lists
+    xr_effects.spawn_item_at_pos = NOP
+    xr_effects.create_squad = NOP
+    xr_effects.setup_companion_task = NOP
+    tasks_chimera_scan.spawn_on_squad_member = NOP
+    utils_obj.create_squad = NOP
+    utils_obj.switch_online = NOP
+    sim_squad_bounty.try_spawn = NOP
+    sim_squad_bounty.on_game_start = NOP
+    smart_terrain_warfare.smart_terrain_on_update = NOP
+    smart_terrain_warfare.check_unique_npcs = NOP
+    smart_terrain.se_smart_terrain.try_respawn = NOP
+    warfare.apply_all_out_war = NOP
+    warfare.snap = NOP
+    warfare.initialize = NOP
+    warfare.fill_start_position = NOP
+    warfare.fill_start_position_on_load = NOP
+    warfare.initialize_random_starting_locations = NOP
+    warfare.squad_on_npc_creation = NOP
+    warfare.squad_on_unregister = NOP
+    warfare.actor_on_update = NOP
+    warfare.save_state = NOP
+    warfare.load_state = NOP
+    warfare_levels.update = NOP
+    warfare_levels.update_level = NOP
+    warfare_levels.get_level_target = NOP
+    warfare_factions.update = NOP
+    warfare_factions.update_faction = NOP
+    smart_terrain_warfare.process_manual_capture = NOP
+    smart_terrain_warfare.process_squads = NOP
+    smart_terrain_warfare.process_targets = NOP
+    smart_terrain_warfare.get_invasion_target = NOP
+    smart_terrain_warfare.update_resources = NOP
+    smart_terrain_warfare.spawn_defense = NOP
+    smart_terrain_warfare.process_defense = NOP
+    smart_terrain_warfare.spawn_patrols = NOP
+    smart_terrain_warfare.find_patrol_target = NOP
+    smart_terrain_warfare.process_patrols = NOP
+    smart_terrain_warfare.spawn_mutants = NOP
+    smart_terrain_warfare.process_mutants = NOP
+    smart_terrain_warfare.check_owner = NOP
+    smart_terrain_warfare.calculate_target_density = NOP
+    smart_terrain_warfare.find_targets = NOP
+    smart_terrain_warfare.find_random_patrol_target = NOP
+    sim_squad_warfare.squad_on_update = NOP
+    sim_squad_warfare.squad_warfare_update = NOP
+    sim_squad_warfare.process_random_patrol = NOP
+    sim_squad_warfare.remove_squad = NOP
+    sim_squad_warfare.find_target = NOP
+    sim_squad_warfare.find_random_patrol_target = NOP
+    sim_squad_warfare.set_target_trader = NOP
+    heli_alife_warfare.create_heli_weak = NOP
+    heli_alife_warfare.update = NOP
+    heli_alife_warfare.update_movement = NOP
+    heli_alife_warfare.move_to_target = NOP
+    heli_alife_warfare.force_target_destination = NOP
+    heli_alife_warfare.set_target = NOP
+    warfare_faction_control.possess_squad_leader = NOP
+    xr_combat.set_combat_type = NOP
+    safe_release_manager.release = NOP
+    sim_squad_bounty.spawn_timer = RETURN_TRUE
+    sim_squad_bounty.state_timer = RETURN_TRUE
+    safe_release_manager.execute_destroy_callback = RETURN_FALSE
+    death_manager.keep_item = RETURN_FALSE
+    itms_manager.new_game_equippment = RETURN_TRUE
+    local weather = level_weathers.WeatherManager
+    weather.reset, weather.update, weather.load_state = NOP, NOP, NOP
+    weather.set_brightness_boosts, weather.meteorites = NOP, NOP
+    weather.launch_meteorites, weather.stop_meteorites = NOP, NOP
+    weather.lightning, weather.distant_storm = NOP, NOP
+    weather.select_weather, weather.change_period, weather.forced_weather_change = RETURN_FALSE, RETURN_FALSE, RETURN_FALSE
+    HOST_ONLY_CALLBACKS:section_for_each(unregister_host_only)
+    -- Some providers subscribe again on first update or when their settings change.
+    axr_main.callback_set = register_client_callback
+end

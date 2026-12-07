@@ -1,0 +1,116 @@
+-- Coordinate acquisition, the first physical loot and a backpack's stash are host events; map snapshots never replay their news.
+
+local TOURIST_RECEIPT = "at_tourist_stashes"
+local OLD_take_from_box = treasure_manager.actor_on_item_take_from_box
+local OLD_send_treasure = news_manager.send_treasure
+
+-- the stock notification reads db.actor, so show coordinate and discovery news to the whole group
+local function send_treasure(param, ...)
+    for _, player in pairs(CoopManager:Players()) do
+        IRunAs(player, nil, OLD_send_treasure, param, ...)
+    end
+end
+
+function CreateRandomStash(data)
+    if not IIsHost() then return end
+    -- ten is the longest signature a pack gives it (GRA: rarity, tier, npc name and community, no random)
+    IRunAs(CoopManager:RpcSender(), nil, treasure_manager.create_random_stash, unpack(data, 1, 10))
+end
+
+local function create_random_stash(...)
+    OnICustomScriptAction("MPMain_Stash_STOGETHER", "CreateRandomStash", ISerialize({ ... }), true, 0)
+end
+
+-- The achievement and its personal callback still run on the earning machine; its three world stashes are made here.
+-- The receipt belongs to the host's server entity: ClientState replaces player pstor from personal uploads, so a local-only personal receipt would be erased.
+function OnTouristStashes()
+    if not IIsHost() then return end
+    local actor = CoopManager:RpcSender()
+    if se_load_var(actor:id(), nil, TOURIST_RECEIPT) then return end
+    se_save_var(actor:id(), nil, TOURIST_RECEIPT, true)
+    IRunAs(actor, nil, function()
+        for _ = 1, 3 do treasure_manager.create_random_stash(nil, "Curious stash", nil) end
+    end)
+end
+
+-- the stock reward without its stashes
+local function tourist_rewards()
+    if IIsHost() then OnTouristStashes()
+    else OnICustomScriptAction("MPMain_Stash_STOGETHER", "OnTouristStashes", "", true, 0) end
+    db.actor:disable_info_portion("tourist_achievement_delay")
+    SendScriptCallback("actor_on_achievement_earned", "tourist", "st_achievement_8_unlock")
+end
+
+-- BACKPACK (item_backpack): a worn backpack becomes a stash on the ground and an emptied stash becomes a backpack again
+
+-- the quick deploy: the used item is gone by now, the worn backpack is what becomes the stash
+function OnQuickStash()
+    if not IIsHost() then return end
+    IRunAs(CoopManager:RpcSender(), nil, item_backpack.actor_on_item_use, { section = function() return "itm_actor_backpack" end })
+end
+
+-- the stash dialog: the stock accept button, with the name the player typed
+function OnNamedStash(data)
+    if not IIsHost() then return end
+    local backpack = level.object_by_id(data.id)
+    if not backpack then return end
+    IRunAs(CoopManager:RpcSender(), nil, item_backpack.UICreateStash.OnAccept, { id = backpack:id(), section = backpack:section(),
+        input = { GetText = function() return data.name end }, Close = function() end })
+end
+
+function OnEmptiedStash(data)
+    if not IIsHost() then return end
+    local box = level.object_by_id(data.id)
+    if not box then return end
+    IRunAs(CoopManager:RpcSender(), nil, item_backpack.actor_on_item_take_from_box, box)
+end
+
+-- the stock pickup closes the inventory window of whoever runs it
+local function hide_hud_inventory_here()
+    if IsActorLocal(db.actor) then
+        hide_hud_inventory()
+    end
+end
+
+local function backpack_used(item)
+    if item:section() == "itm_actor_backpack" then
+        OnICustomScriptAction("MPMain_Stash_STOGETHER", "OnQuickStash", "", true, 0)
+    end
+end
+
+local function backpack_box_taken(box)
+    if box:section() == "inv_backpack" and box:is_inv_box_empty() then
+        OnICustomScriptAction("MPMain_Stash_STOGETHER", "OnEmptiedStash", ISerialize({ id = box:id() }), true, 0)
+    end
+end
+
+local function accept_stash_name(self)
+    OnICustomScriptAction("MPMain_Stash_STOGETHER", "OnNamedStash", ISerialize({ id = self.id, name = self.input:GetText() }), true, 0)
+    self:Close()
+end
+
+function Patch()
+    UnregisterScriptCallback("actor_on_item_take_from_box", OLD_take_from_box)
+    game_achievements.tourist_rewards = tourist_rewards
+    if IIsHost() then
+        news_manager.send_treasure = send_treasure
+        item_backpack.hide_hud_inventory = hide_hud_inventory_here
+        return
+    end
+    treasure_manager.create_random_stash = create_random_stash
+    treasure_manager.set_random_stash = NOP
+    item_backpack.UICreateStash.OnAccept = accept_stash_name
+    UnregisterScriptCallback("actor_on_item_use", item_backpack.actor_on_item_use)
+    UnregisterScriptCallback("actor_on_item_take_from_box", item_backpack.actor_on_item_take_from_box)
+    RegisterScriptCallback("actor_on_item_use", backpack_used)
+    RegisterScriptCallback("actor_on_item_take_from_box", backpack_box_taken)
+end
+
+-- ENGINE
+
+-- the engine tells who took an item out of a box; the stock first-loot reaction runs once, here, for the player who took it
+function BoxTaken(actor_id, box_id, item_id)
+    local box = level.object_by_id(box_id)
+    if not box then return end -- the item can lie in the world after its box was removed
+    IRunAs(level.object_by_id(actor_id), nil, OLD_take_from_box, box, level.object_by_id(item_id))
+end

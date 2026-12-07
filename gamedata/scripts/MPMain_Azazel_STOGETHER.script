@@ -1,0 +1,352 @@
+-- MPMain_Azazel_STOGETHER: Azazel Mode in co-op: a player's final death is the mode's, not the engine's; the host picks the stalkers who fall in the players' place, each player's own machine becomes their stalker: takes the name, rank and things (the body's and the starting kit of its faction, put on) itself. Not carried over from the stock mode: the Warfare respawn options, removing the companions, failing every task (they are shared), stopping the surge, the random loot of a corpse.
+
+local IGNORE = {
+    cash = true, device_flashlight = true, bolt = true, device_pda = true, medkit_script = true, guitar_a = true, harmonica_a = true,
+    anim_binoc = true, anim_knife = true, hand_radio = true, hand_radio_r = true, stick_bred = true, stick_kolbasa = true,
+    stick_kolbasa_bred = true, wpn_knife = true, pda_for_nps = true, sigaret_for_nps = true,
+}
+local CORPSE = "stalker_azazel"
+local SAFE_MS = 30000 -- how long the new body cannot be hurt
+local NAME = "at_azazel_name" -- the player's own variable: who they became
+local SPOT = "at_azazel_spot" -- the player's own variable: where their body stood, when the party travels to its level first
+local KNIFE_SLOT, BACKPACK_SLOT = 1, 13 -- engine slots: only the knife goes to the first, the rest of the weapons and the armour follow the arena's rules
+local KIT_SETTLE_SECS = 10 -- how long the new body waits for its things before the kit is taken as whole
+local CLOTH_MASKS = { helm_cloth_mask = true, helm_bandana = true, helm_rp_bala = true } -- a rag on the face is no helmet
+local GAS_MASK = "helm_respirator_old" -- what a body with no helmet better than a rag wears
+local CONDITION = { cond_r = { 75, 85 } } -- what the new game gives its weapons, armour and devices (itms_manager.new_game_equippment)
+
+-- OWNER: the machine of the player who died
+
+local kit -- ids of the new body's things that are not in the pack yet
+local placed = {} -- ids of the new body's things that were put on: only what is not among them (the old body's gear) gives way to them
+
+local function is_knife(section)
+    return ini_sys:r_string_ex(section, "class") == "WP_KNIFE"
+end
+
+local function count_death(note)
+    game_statistics.increment_statistic("deaths")
+    actor_menu.set_msg(1, strformat(game.translate_string("st_death_count") .. (note or ""), game_statistics.get_statistic_count("deaths")), note and 10 or 8)
+end
+
+function OnNobody()
+    count_death(" " .. game.translate_string("st_nobody_left_to_replace"))
+end
+
+-- a player is known by the name of their character: the engine sends a rename of the own actor to the host, which tells everyone
+local function take_name(name)
+    local se_actor = alife():actor()
+    if se_actor:character_name() ~= name then se_actor:set_character_name(name) end
+end
+
+-- the engine gives a returning player the name of their connection over the character's; the one they became is put back.
+-- A party that travelled to its body's level stands where the body stood once the level is there.
+local function level_ready()
+    local name = load_var(db.actor, NAME)
+    if name then take_name(name) end
+    local spot = load_var(db.actor, SPOT)
+    if not spot then return end
+    save_var(db.actor, SPOT, nil)
+    db.actor:set_actor_position(utils_data.string_to_vector(spot))
+end
+
+local arrival -- where the new body stands once its things are on: the body and its things come first, the player is moved after
+
+local function finish_kit()
+    kit = nil
+    SendScriptCallback("coop_kit_worn")
+    if arrival then
+        db.actor:set_actor_position(arrival)
+        arrival = nil
+    end
+end
+
+-- the body's things come into the pack, each is put on as it arrives; once all are here a mod may fit its own things
+local function wear(item)
+    if not (kit and kit[item:id()]) then return end
+    kit[item:id()] = nil
+    local section = item:section()
+    local slot = IsItem("backpack", section) and BACKPACK_SLOT or is_knife(section) and KNIFE_SLOT
+    if not slot then
+        MPMain_Arena_STOGETHER.put_on(item, function(held) return not placed[held:id()] end)
+    elseif not db.actor:item_in_slot(slot) then
+        db.actor:move_to_slot(item, slot)
+    end
+    placed[item:id()] = true
+    if not next(kit) then finish_kit() end
+end
+
+local function create_kit(sections)
+    kit, placed = nil, {}
+    local pending, boxes, knife = {}, {}, false
+    -- one knife: the one the player already carries, else the first of the kit
+    db.actor:iterate_inventory(function(_, item)
+        if is_knife(item:section()) then knife = true end
+    end, nil)
+    for _, section in ipairs(sections) do
+        if not (knife and is_knife(section)) then
+            knife = knife or is_knife(section)
+            -- a backpack is always whole
+            pending[alife_create_item(section, db.actor, not IsItem("backpack", section) and CONDITION or nil).id] = true
+            local ammo, count = MPMain_Starter_STOGETHER.KitAmmo(section)
+            if ammo then boxes[ammo] = (boxes[ammo] or 0) + count end
+        end
+    end
+    for ammo, count in pairs(boxes) do
+        local made = alife_create_item(ammo, db.actor, { ammo = count })
+        for _, se in ipairs(made.id and { made } or made) do pending[se.id] = true end
+    end
+    kit = pending
+    db.actor:iterate_inventory(function(_, item) wear(item) end, nil)
+    -- a thing that never reaches the pack as a take (an ammo box that joined a stack) must not keep the kit open
+    local open = kit
+    if open then
+        CreateTimeEvent("at_azazel_kit", "settle" .. time_global(), KIT_SETTLE_SECS, function()
+            if kit == open then finish_kit() end
+            return true
+        end)
+    end
+end
+
+function OnBecome(data)
+    -- the engine never ran the stock death on this machine: the mode took it on the host, so its listeners (a provider that keeps its own body state, effects of worn artefacts) run here
+    SendScriptCallback("actor_on_before_death", 65535, { ret_value = true })
+    count_death()
+    save_var(db.actor, NAME, data.name)
+    take_name(data.name)
+    alife():actor():set_rank(data.rank)
+    bind_stalker_ext.invulnerable_time = time_global() + SAFE_MS
+    gamemode_azazel.heal_everything()
+    level.add_pp_effector("deimos1.ppe", 210410, false)
+    pda_actor.manual_control = false
+    if db.actor_binder and db.actor_binder.character_icon then
+        db.actor_binder.character_icon = data.icon
+        db.actor:set_character_icon(data.icon)
+    end
+    set_actor_true_community(data.faction)
+    db.actor:set_character_reputation(data.reputation)
+    db.actor:give_money(10 * math.random(1, 250) + 500)
+    game_relations.set_community_goodwill_for_faction(data.faction)
+    game_statistics.check_for_rank_change(true)
+    game_statistics.check_for_reputation_change(true)
+    SendScriptCallback("coop_azazel_became")
+    arrival = vector():set(data.x, data.y, data.z)
+    create_kit(data.items)
+    if data.spot then save_var(db.actor, SPOT, data.spot) end
+end
+
+-- HOST: the world's part of a death
+
+local finishing -- the downed player the party's fall is finishing: the death the engine reports for them is this one
+local taken = {} -- players whose body was given while they were down and could not be finished: their downed timer's death is not a new one
+local factions = {} -- the faction of the body each player was given last
+
+local function level_of(se)
+    return alife():level_name(game_graph():vertex(se.m_game_vertex_id):level_id())
+end
+
+local function stalkers_by_squad(anywhere, faction)
+    local here, squads = level.name(), {}
+    alife():iterate_objects(function(se)
+        if se.group_id ~= 65535 and IsStalker(nil, se:clsid()) and se:alive() and se:community() ~= "zombied" and se:community() ~= "trader"
+            and (not faction or se:community() == faction)
+            and not get_object_story_id(se.group_id) and (anywhere or level_of(se) == here)
+            and se:name():find("sim_default_") then
+            squads[se.group_id] = squads[se.group_id] or {}
+            table.insert(squads[se.group_id], se)
+        end
+    end)
+    return squads
+end
+
+-- A body for each of count players, all of one faction: a squad that has the room, else the largest; what it lacks comes from the same
+-- faction's other stalkers on its level, then from new members of the squad
+local function pick_bodies(count, anywhere, faction)
+    local squads = stalkers_by_squad(anywhere, faction)
+    if faction and not next(squads) then squads = stalkers_by_squad(anywhere) end
+    local fit, squad_id = {}, nil
+    for id, members in pairs(squads) do
+        if #members >= count then fit[#fit + 1] = id end
+        if not squad_id or #members > #squads[squad_id] then squad_id = id end
+    end
+    squad_id = #fit > 0 and fit[math.random(#fit)] or squad_id
+    if not squad_id then return end
+    local members = squads[squad_id]
+    local faction, where, bodies = members[1]:community(), level_of(members[1]), {}
+    while #bodies < count and #members > 0 do
+        table.insert(bodies, table.remove(members, math.random(#members)))
+    end
+    if #bodies < count then
+        for _, others in pairs(squads) do
+            for _, se in ipairs(others) do
+                if #bodies < count and se:community() == faction and level_of(se) == where then table.insert(bodies, se) end
+            end
+        end
+    end
+    if #bodies < count then
+        local squad = alife_object(squad_id)
+        local sections = parse_names(ini_sys:r_string_ex(squad:section_name(), "npc") or "")
+        local at = bodies[1]
+        while #bodies < count do
+            local member = #sections > 0 and squad:add_squad_member(sections[math.random(#sections)], at.position, at.m_level_vertex_id, at.m_game_vertex_id)
+            if not member then return end
+            table.insert(bodies, alife_object(member))
+        end
+    end
+    return bodies
+end
+
+local function things_of(bodies)
+    local things = {}
+    for _, body in ipairs(bodies) do things[body.id] = {} end
+    alife():iterate_objects(function(se)
+        local list = things[se.parent_id]
+        if list and not IGNORE[se:section_name()] then list[#list + 1] = se:section_name() end
+    end)
+    return things
+end
+
+local function leave_corpse(player)
+    local se_player = alife_object(player:id())
+    local corpse = alife_create(CORPSE, player:position(), player:level_vertex_id(), player:game_vertex_id())
+    corpse:set_character_name(se_player:character_name())
+    corpse:set_profile_name(se_player:profile_name())
+    -- the corpse holds what the player carried: the stock drop of a dead stalker (random loot of its faction and rank) is already done
+    se_save_var(corpse.id, corpse:name(), "death_dropped", true)
+    corpse:kill()
+    local state = alife_storage_manager.get_se_obj_state(corpse, true)
+    if state then
+        state.icon_name = se_player:character_icon()
+        state.visual = player:get_visual_name()
+    end
+    local carried = {}
+    player:iterate_inventory(function(_, item)
+        if not IGNORE[item:section()] then carried[#carried + 1] = { item:id(), item:section() } end
+    end, nil)
+    for _, item in ipairs(carried) do
+        if alife_release_id(item[1]) then alife_create_item(item[2], corpse) end
+    end
+end
+
+-- The body's things and the starting kit of its faction go to the player's machine, which creates and puts them on itself; a thing the kit
+-- has is not taken from the body a second time. The player stands at the gathering point of a trip, else where the body stood.
+local function take_body(player, body, things, gather)
+    local faction = body:community()
+    factions[player:id()] = faction
+    local items, fixed = MPMain_Starter_STOGETHER.FixedKit(faction), {}
+    -- a living stalker's suit and helmet exist only as its visual; the suit of its look takes the place of the kit's
+    local data = utils_stpk.get_stalker_data(body)
+    local worn = data and data.visual_name and death_manager.get_outfit_by_npc_visual(data.visual_name) or {}
+    for index, section in ipairs(worn) do
+        -- what the stalker wears is not a drop: the stock rank and price limit of a drop would leave a scientist without his suit
+        if ini_sys:section_exist(section) then
+            if index == 1 then
+                for i = #items, 1, -1 do
+                    if IsItem("outfit", items[i]) then table.remove(items, i) end
+                end
+            end
+            items[#items + 1] = section
+        end
+    end
+    for _, section in ipairs(items) do fixed[section] = true end
+    local dressed = false
+    for _, section in ipairs(things) do
+        if not fixed[section] then items[#items + 1] = section end
+    end
+    for _, section in ipairs(items) do dressed = dressed or IsItem("outfit", section) end
+    -- a body whose look has no suit in the drop table and carries none still puts on the its faction's cheapest medium-tier one
+    if not dressed then
+        local basic = MPMain_Starter_STOGETHER.BasicOutfit(faction)
+        if basic then items[#items + 1] = basic end
+    end
+    -- a helmet better than a rag is kept; without one the new body wears at least a gas mask
+    local helmeted = false
+    for i = #items, 1, -1 do
+        if CLOTH_MASKS[items[i]] then
+            table.remove(items, i)
+        elseif items[i]:find("^helm_") then
+            helmeted = true
+        end
+    end
+    if not helmeted then items[#items + 1] = GAS_MASK end
+    local stand = gather or body.position
+    IRpcToActor(player, "MPMain_Azazel_STOGETHER", "OnBecome", ISerialize({ name = body:character_name(), icon = body:character_icon(), rank = body:rank(),
+        faction = faction, reputation = body:reputation(), items = items, x = stand.x, y = stand.y, z = stand.z,
+        spot = gather and utils_data.vector_to_string(body.position) or nil }))
+    safe_release_manager.release(body)
+end
+
+-- With the party option every player falls together, a downed one is finished, and each gets a body of one faction wherever the squad
+-- stands; the party travels when that is another level. Without it only the one who died changes, on this level.
+local function player_dying(id)
+    if not IsAzazelMode() then return end
+    if finishing == id then return end
+    if taken[id] then
+        taken[id] = nil
+        return
+    end
+    local roster = CoopManager:Players()
+    local party = ui_options.get("anomaly_together/at_game/azazel_party")
+    local world = MPMain_Logic_STOGETHER.WorldPlayers()
+    local players = {}
+    if party then
+        for _, player in pairs(world) do players[#players + 1] = player end
+    else
+        players[1] = roster[id]
+    end
+    -- the players stay one faction: the one who changes alone takes a body of the faction of another player where there is one
+    local faction
+    if not party then
+        for pid in pairs(world) do
+            if pid ~= id then
+                faction = factions[pid] or MPMain_ClientState_STOGETHER.DefaultFaction(roster[pid])
+                break
+            end
+        end
+    end
+    local bodies = pick_bodies(#players, party, faction)
+    if not bodies then
+        -- nobody to replace: the player gets up where the engine left them, then moves to the nearest base or fire
+        MPMain_Downed_STOGETHER.on_auto_revive(id, true)
+        return IRpcToActor(roster[id], "MPMain_Azazel_STOGETHER", "OnNobody", "")
+    end
+    local things = things_of(bodies)
+    -- the first body is released below, so where the party goes is read now
+    local gvid, lvid, at = bodies[1].m_game_vertex_id, bodies[1].m_level_vertex_id, bodies[1].position
+    local travel = level_of(bodies[1]) ~= level.name()
+    -- the party's trip starts when everyone stands within the transfer radius of the host; on the same level each goes to their body
+    local gather = travel and db.actor:position()
+    for index, player in ipairs(players) do
+        leave_corpse(player)
+        take_body(player, bodies[index], things[bodies[index].id], gather)
+        if player:id() ~= id and CoopManager:is_downed(player:id()) then
+            -- the engine reports this death at once, hands it to this mode (takes_deaths) and gets the player up
+            finishing = player:id()
+            player:kill(player, true)
+            finishing = nil
+            -- a player the engine will not finish yet stays down: that death comes later and is not a new one
+            taken[player:id()] = CoopManager:is_downed(player:id()) or nil
+        end
+    end
+    -- no vote (the last argument): the party is already on its way
+    if travel then level.coop_transfer_request(gvid, lvid, at, vector():set(0, 0, 0), false, false) end
+end
+
+-- the mode is saved in the world; it is known once the save is loaded
+local function first_update()
+    MPMain_Downed_STOGETHER.takes_deaths = MPMain_Downed_STOGETHER.takes_deaths or IsAzazelMode()
+end
+
+function Patch()
+    -- the stock death runs on the dead player's machine, where the world is read-only
+    UnregisterScriptCallback("actor_on_before_death", gamemode_azazel.actor_on_before_death)
+    -- the host never gets coop_alife_ready, a peer's own actor is known by it
+    RegisterScriptCallback(IIsHost() and "actor_on_first_update" or "coop_alife_ready", level_ready)
+    RegisterScriptCallback("actor_on_item_take", wear)
+    RegisterScriptCallback("actor_on_net_destroy", function() kit, arrival = nil, nil end)
+    if not IIsHost() then return end
+    RegisterScriptCallback("coop_player_dying", player_dying)
+    RegisterScriptCallback("actor_on_first_update", first_update)
+    RegisterScriptCallback("coop_player_revived", function(id) taken[id] = nil end)
+    RegisterScriptCallback("coop_player_left", function(id) taken[id], factions[id] = nil, nil end)
+end

@@ -1,0 +1,97 @@
+-- Whole campfire stories. Native NPC speech remains owned by xr_sound.
+local state,last_story=nil,nil
+
+function is_active() return state~=nil end
+
+function cancel(reason)
+    if state then printf("[ZoneActions] %s","Folklore stopped: reason="..tostring(reason or "interrupted")) end
+    if state and zone_actions_reactions then zone_actions_reactions.release_folklore(state.audience) end
+    state=nil
+end
+
+function reset()
+    cancel("reset");last_story=nil
+end
+
+local function pause_after_step()
+    state.phase="pause"
+    state.ready=time_global()+state.story.steps[state.index].pause
+end
+
+local function advance()
+    state.index=state.index+1
+    local step=state.story.steps[state.index]
+    if not step then cancel("completed");return true end
+    if step.who=="teller" then
+        state.phase="teller"
+        if not state.play(step.sound) then cancel("recording_unavailable");return false end
+    else
+        state.phase="reaction";state.handles=nil
+        state.expires=time_global()+5000;state.retry=0
+    end
+    return true
+end
+
+function start(stories,play,audible)
+    if not zone_actions_factions.has_folklore() then return end
+    if state or not db.actor or not db.actor:alive() or db.actor:is_talking() then return end
+    local choices={}
+    for _,story in ipairs(stories or {}) do
+        local complete=true
+        for _,step in ipairs(story.steps) do
+            if step.who=="teller" and not getFS():exist("$game_sounds$",step.sound..".ogg") then complete=false;break end
+        end
+        if complete then choices[#choices+1]=story end
+    end
+    if #choices>1 then
+        for i=#choices,1,-1 do if choices[i].id==last_story then table.remove(choices,i) end end
+    end
+    if #choices==0 then return end
+    local story=choices[math.random(#choices)]
+    state={story=story,index=0,play=play,health=db.actor.health,level=level.name and level.name(),next_check=0,community=zone_actions_factions.get(),
+        audience=audible and zone_actions_reactions.capture_folklore() or {listeners={}}}
+    printf("[ZoneActions] %s","Folklore started: "..story.id)
+    if advance() then last_story=story.id;return true end
+end
+
+function teller_finished(natural)
+    if not state or state.phase~="teller" then return end
+    if not natural then cancel("teller_interrupted");return end
+    pause_after_step()
+end
+
+function update(blocked)
+    if not state then return end
+    local actor=db.actor
+    local reason=blocked or (not actor or not actor:alive() or actor:is_talking()) and "actor_unavailable_or_dialogue"
+        or (state.community~=zone_actions_factions.get() and "faction_changed")
+        or (actor.health<state.health-0.001 and "actor_damage")
+        or (level.name and level.name()~=state.level and "level_changed")
+    if reason then cancel(reason);return end
+    state.health=actor.health
+    local now=time_global()
+    if now>=state.next_check then
+        zone_actions_reactions.prune_folklore(state.audience)
+        state.next_check=now+1000
+    end
+    if state.phase=="pause" then
+        if now>=state.ready then advance() end
+    elseif state.phase=="reaction" then
+        if state.handles then
+            local pending,reason=zone_actions_reactions.folklore_playing(state.handles)
+            if reason then cancel(reason)
+            elseif not pending then pause_after_step()
+            elseif now>state.expires then cancel("native_response_timeout") end
+        elseif now>=state.retry then
+            local step=state.story.steps[state.index]
+            local handles=zone_actions_reactions.reply_folklore(state.audience,step.theme,step.who=="reaction_all")
+            if handles then
+                state.handles=handles;state.expires=now+120000
+                if #handles.entries==0 then pause_after_step() end
+            elseif now>=state.expires then
+                printf("[ZoneActions] %s","Folklore response skipped: busy channels; theme="..step.theme)
+                pause_after_step()
+            else state.retry=now+100 end
+        end
+    end
+end

@@ -1,0 +1,106 @@
+; ЧТО: данные для общих заданий кооператива.
+; ЗАЧЕМ: ванильные задания знают одного актора. Здесь сказано, как задание смотрит на нескольких игроков.
+; КАК, по секциям:
+;   [per_player_status]     функторы статуса, которые только смотрят в инвентарь: прогресс — лучший из всех игроков.
+;   [any_player_status]     функторы, где стадия зависит от того, где стоит или что держит игрок: проверяются по очереди
+;                           за каждого, кто первый продвинул стадию — тот и считается; провал — только если провалили все.
+;   [scenario_owner_status] сценарии с «поводком»: ведёт тот, кто начал; секция с именем функтора задаёт зону передачи.
+;   [shared_vars], [shared_var_suffixes]  ключи pstor, общие для всех: цепочка заданий одна на группу.
+;   [quest_items]           сюжетные предметы, которые не уходят вместе с вышедшим игроком: их получает host.
+;   [story_hand_ins]        сдача сюжетного предмета, который должен быть именно у говорящего; у каждой своя секция.
+; Формат каждой секции описан над ней.
+;
+; КАК ДОБАВИТЬ ДЛЯ МОДА: этот файл не правь. Положи рядом свой файл mod_coop_tasks_<мод>.ltx, движок (DLTX) подмешает
+;   его сюда при загрузке. Секцию в нём пиши как @[секция]: так она создастся, если её здесь нет, и дополнится, если есть.
+;   ![секция] не годится: секцию, которой здесь нет, движок выбросит с предупреждением в логе. Строки мода, которого у
+;   игрока нет, ничего не делают.
+
+; Co-op task data read by MPMain_Tasks_STOGETHER and modxml_coop_item_tasks_STOGETHER.
+
+; Status functors that read one inventory and change nothing: shared progress is the best of every player's.
+; Every other status functor runs once per check, as one player.
+[per_player_status]
+actor_has_fetch_item
+actor_has_fetch_weapon_warfare
+multifetch_status_functor
+drx_sl_money_task_status
+drx_sl_retrieve_item_task_status
+
+; Status functors whose stage turns on a player standing at a spot or holding an item the functor names itself, with no marker to say which player.
+; They run as each player in turn: the first to advance the stage wins, and a loss (fail, or a lower stage) counts only when every player loses.
+[any_player_status]
+
+; Scenarios that copy one player and pull him back with a teleport when he strays (a leash): any player may start one, and the player who did runs it.
+; When he dies or leaves, the player nearest its marker takes over. Nobody else is pulled in or left out of the task.
+; A scenario that has a section of its own name with center and radius (a global path, or a number) also hands over while it runs: when its player strays out
+; of that area and another player is inside, the one inside (nearest the center) takes it over instead of the stray being pulled back.
+; Its trigger_<stage> lines (center, radius) name where the player of that stage must stand: whoever stands there takes the scenario over and moves it on.
+[scenario_owner_status]
+
+; Actor pstor and ctime keys of the one task chain, beyond a task's own section name, any drx_sl_ key and any key ending in _target_id.
+[shared_vars]
+task_target_anomaly
+task_target_anomaly_level
+task_target_anomaly_analyzed
+warfare_escort_task_smart
+impending_doom_timer
+surge_immuned
+; the rare stash progress: every task a player completes counts, and the host rolls the rare stash for whoever opens one
+toolkit_reward_count
+toolkit_reward_last
+
+; A key that is a task's section name plus one of these belongs to the task chain.
+[shared_var_suffixes]
+_fetch_count
+_fetch
+_count
+_id
+_tissue_need
+_tissue_count
+
+; A quest item does not leave with the player who holds it: the host gets it. Psy helmets are not here, each player owns one.
+[quest_items]
+strelok_notes
+wpn_gauss_quest
+stitch_decoder
+jupiter_documents
+
+; Story tasks whose hand-in is an item the speaker must really own. Each has a section:
+;   items        the speaker needs one of these
+;   done         shared info that says the hand-in has happened
+;   dialog_file  and dialog: the dialog that hands it in
+;   info         the dialog's give_info the speaker's hand-in replaces
+;   entry_only   the item is consumed early in the talk, so only entering the dialog needs it
+[story_hand_ins]
+lttz_ll_call_north
+lttz_ll_fetch_gauss
+lttz_ms_needle_haystack
+lttz_hb_task_2_1_guarded_secrets
+
+[lttz_ll_call_north]
+items = good_psy_helmet, bad_psy_helmet
+dialog_file = gameplay\dialogs_lostzone_ll.xml
+dialog = stalker_gatekeeper_breakthrough
+info = living_legend_breakthrough
+
+[lttz_ll_fetch_gauss]
+items = wpn_gauss_quest
+done = stalker_rogue_living_legend_fetch_complete
+dialog_file = gameplay\dialogs_lostzone_ll.xml
+dialog = stalker_rogue_living_legend_fetch_complete
+info = stalker_rogue_living_legend_fetch_complete
+
+[lttz_ms_needle_haystack]
+items = stitch_decoder
+done = stalker_stitch_mortal_sin_decoder
+dialog_file = gameplay\dialogs_lostzone_ms.xml
+dialog = stalker_stitch_mortal_sin_decoder
+info = stalker_stitch_mortal_sin_decoder
+entry_only = true
+
+[lttz_hb_task_2_1_guarded_secrets]
+items = jupiter_documents
+done = lttz_hb_jupiter_documents_given
+dialog_file = gameplay\dialogs_lostzone_hb.xml
+dialog = hb_hernandez_found_jupiter_documents_dialog
+entry_only = true

@@ -1,0 +1,593 @@
+-- MPMain_Eco_STOGETHER: the host owns the economy (prices, goodwill, repair and upgrade costs); a peer trades and upgrades in its own windows with the host's numbers, and gives items and money to nearby players.
+
+local NO_MODE = 0
+
+local OLD_on_mode_trade = actor_menu_inventory.CUIActorMenu_OnMode_Trade
+local OLD_on_mode_upgrade = actor_menu_inventory.CUIActorMenu_OnMode_Upgrade
+local OLD_set_eco_factor = game_difficulties.set_eco_factor
+local OLD_set_game_factor = game_difficulties.set_game_factor
+local OLD_buy_discount = trade_manager.get_buy_discount
+local OLD_sell_discount = trade_manager.get_sell_discount
+local OLD_companion_start = ui_companion_inv.start
+local OLD_inventory_start = ui_inventory.start
+local OLD_init_properties = ui_inventory.UIInventory.InitProperties
+local OLD_npc_is_trader = dialogs.npc_is_trader
+local OLD_npc_is_tech = dialogs.npc_is_tech
+local answered = {} -- peer: npc id -> true while the window being opened is the answer to a request already sent
+local discounts = {} -- peer: npc id -> { buy, sell } as the host computed them for this player
+local money_window, stack_window
+local item_targets = {}
+local announced = {} -- host: transfers of one section between two players in this tick, told once with their count
+
+-- ECONOMY
+
+function OnEconomy(data)
+    if not IIsHost() then
+        for key, value in pairs(data.values) do
+            OLD_set_eco_factor(key, value)
+        end
+    end
+end
+
+-- the gameplay difficulty is the host's too: it reaches a joining peer with the world, a change made during the run is told
+function OnDifficulty(data)
+    if IIsHost() then return end
+    for key, value in pairs(data.values) do
+        OLD_set_game_factor(key, value)
+    end
+end
+
+-- TRADE
+
+-- the host evaluates the trader for the player asking, and the player prices with those numbers
+local function profile_of(npc)
+    trade_manager.update(npc)
+    local profile = trade_manager.get_trade_profile(npc:id())
+    return {
+        id = npc:id(), cfg = profile.cfg_ltx, buy_cond = profile.current_buy_condition, sell_cond = profile.current_sell_condition,
+        cond_factor = profile.current_buy_item_condition_factor, buy_exp = profile.current_buy_item_exponent,
+        sell_exp = profile.current_sell_item_exponent, buy_disc = trade_manager.get_buy_discount(npc:id()),
+        sell_disc = trade_manager.get_sell_discount(npc:id()),
+    }
+end
+
+local function send_profile(actor, npc, open)
+    local profile = IRunAs(actor, npc, profile_of, npc)
+    profile.open = open
+    -- the stock carries conditions the host gave it: the buyer needs them before the window prices and shows them
+    npc:iterate_inventory(function(_, item)
+        item:net_sync()
+    end, npc)
+    IRpcToActor(actor, "MPMain_Eco_STOGETHER", "OnTradeProfile", ISerialize(profile))
+end
+
+-- a trade window opened from furniture (the trading computer) has no talk range and asks to be opened
+function OnRequestTrade(data)
+    if not IIsHost() then return end
+    local npc = level.object_by_id(data.id)
+    if npc then
+        send_profile(CoopManager:RpcSender(), npc, data.open)
+    end
+end
+
+function OnTradeProfile(data)
+    if IIsHost() then
+        return
+    end
+    local npc = level.object_by_id(data.id)
+    if not npc then return end
+    local first = trade_manager.get_trade_profile(data.id) == nil
+    trade_manager.trade_init(npc, data.cfg)
+    local profile = trade_manager.get_trade_profile(data.id)
+    profile.current_buy_condition, profile.current_sell_condition = data.buy_cond, data.sell_cond
+    profile.current_buy_item_condition_factor, profile.current_buy_item_exponent = data.cond_factor, data.buy_exp
+    profile.current_sell_item_exponent = data.sell_exp
+    discounts[data.id] = { buy = data.buy_disc, sell = data.sell_disc }
+    -- the window was held back for lack of a profile; later profiles only refresh the prices of an open one,
+    -- unless the profile is the answer to a dialog's trade or a trading computer
+    if not (first or data.open) then return end
+    answered[data.id] = true
+    npc:start_trade(db.actor)
+end
+
+local function open_remote(npc, rpc)
+    if IsActorLocal(db.actor) then return false end
+    CoopManager:hold_dialog(npc:id())
+    if rpc then
+        IRpcToActor(db.actor, "MPMain_Eco_STOGETHER", rpc, ISerialize({ id = npc:id() }))
+    else
+        send_profile(db.actor, npc, true)
+    end
+    return true
+end
+
+local function on_mode_trade(obj)
+    if IIsHost() then
+        return open_remote(obj) or OLD_on_mode_trade(obj)
+    end
+
+    if answered[obj:id()] then
+        answered[obj:id()] = nil
+    else
+        OnICustomScriptAction("MPMain_Eco_STOGETHER", "OnRequestTrade", ISerialize({ id = obj:id() }), true, 0)
+    end
+    if trade_manager.get_trade_profile(obj:id()) == nil then
+        return true
+    end
+    return OLD_on_mode_trade(obj)
+end
+
+-- UPGRADES: the window is the player's own; the mechanic stays the speaker while it is open
+
+local function on_mode_upgrade(obj)
+    if IIsHost() and open_remote(obj, "OnOpenUpgrade") then return true end
+    SetEvent("used_npc_id", obj:id())
+    return OLD_on_mode_upgrade(obj)
+end
+
+function OnOpenUpgrade(data)
+    level.object_by_id(data.id):start_upgrade(db.actor)
+end
+
+-- an open talk window keeps its speaker through a trade or upgrade window closing: pda clears it when the talk itself closes
+local function on_mode_changed(mode)
+    if tonumber(mode) == NO_MODE and not db.actor:is_talking() then
+        SetEvent("used_npc_id", nil)
+    end
+end
+
+-- COMPANIONS: assignment is host knowledge; a peer is sent the copy when its window opens and when a companion is given an item
+
+local function companion_data(npc)
+    local items = {}
+    npc:iterate_inventory(function(_, item)
+        items[#items + 1] = { id = item:id(), assigned = axr_companions.is_assigned_item(npc:id(), item:id()) or false,
+            strapped = se_load_var(item:id(), nil, "strapped_item") or false }
+    end, npc)
+    return ISerialize({ id = npc:id(), items = items })
+end
+
+function OnRequestCompanionAssigned(data)
+    if not IIsHost() then return end
+    local npc = level.object_by_id(data.id)
+    if npc then
+        IRpcToActor(CoopManager:RpcSender(), "MPMain_Eco_STOGETHER", "OnCompanionAssigned", companion_data(npc))
+    end
+end
+
+function OnCompanionAssigned(data)
+    if IIsHost() then
+        return
+    end
+    local assigned = {}
+    for _, entry in ipairs(data.items) do
+        assigned[entry.id] = entry.assigned or nil
+        se_save_var(entry.id, nil, "strapped_item", entry.strapped or nil)
+    end
+    axr_companions.assigned_items[data.id] = next(assigned) and assigned or nil
+    -- the window is open before the answer arrives, and shows a companion's assigned items only
+    local window = ui_inventory.GUI
+    if window and window.npc_id == data.id then window:On_Item_Update() end
+end
+
+function OnOpenCompanionInventory(data)
+    ui_companion_inv.start(level.object_by_id(data.id))
+end
+
+local function companion_start(npc)
+    if not IIsHost() then
+        OnICustomScriptAction("MPMain_Eco_STOGETHER", "OnRequestCompanionAssigned", ISerialize({ id = npc:id() }), true, 0)
+    end
+    return OLD_companion_start(npc)
+end
+
+local function inventory_start(mode, npc)
+    if mode == "loot" and npc and IsStalker(npc) and npc:has_info("npcx_is_companion") then
+        if IIsHost() and open_remote(npc, "OnOpenCompanionInventory") then
+            return
+        elseif not IIsHost() then
+            OnICustomScriptAction("MPMain_Eco_STOGETHER", "OnRequestCompanionAssigned", ISerialize({ id = npc:id() }), true, 0)
+        end
+    end
+    return OLD_inventory_start(mode, npc)
+end
+
+-- an item a player drops and a companion picks up is assigned to that companion
+local function player_item_drop(...)
+    local item = select(-1, ...)
+    se_save_var(item:id(), nil, "at_player_drop", true)
+    if IsWeapon(item) then
+        se_save_var(item:id(), nil, "strapped_item", item:condition())
+    end
+end
+
+local function player_item_take(...)
+    local item = select(-1, ...)
+    se_save_var(item:id(), nil, "at_player_drop", nil)
+    se_save_var(item:id(), nil, "strapped_item", nil)
+end
+
+local companions_sent = {}
+
+local function npc_on_item_take(npc, item)
+    if se_load_var(item:id(), nil, "at_player_drop") and npc:has_info("npcx_is_companion") then
+        axr_companions.assigned_items[npc:id()] = axr_companions.assigned_items[npc:id()] or {}
+        axr_companions.assigned_items[npc:id()][item:id()] = true
+        local id = npc:id()
+        if companions_sent[id] then return end
+        companions_sent[id] = true
+        CreateTimeEvent("MPMain_Eco_STOGETHER", "companion_" .. id, 0, function()
+            companions_sent[id] = nil
+            local companion = level.object_by_id(id)
+            if companion then OnICustomScriptAction("MPMain_Eco_STOGETHER", "OnCompanionAssigned", companion_data(companion), false, 0) end
+            return true
+        end)
+    end
+end
+
+local function npc_on_item_drop(npc, item)
+    if axr_companions.assigned_items[npc:id()] then
+        axr_companions.assigned_items[npc:id()][item:id()] = nil
+    end
+end
+
+-- GIFTS: items use the native proximity transfer; money can reach any online player.
+
+local function targets(radius)
+    local out = {}
+    for _, player in pairs(CoopManager:Players()) do
+        local distance = db.actor:position():distance_to(player:position())
+        if player:id() ~= db.actor:id() and player:alive() and (radius <= 0 or distance <= radius) then
+            out[#out + 1] = { id = player:id(), name = player:character_name(), distance = distance }
+        end
+    end
+    table.sort(out, function(a, b) return a.distance < b.distance end)
+    return out
+end
+
+function OnShowTransfer(data)
+    local outgoing = db.actor:id() == data.giver_id
+    local other_id = outgoing and data.taker_id or data.giver_id
+    local player = CoopManager:Players()[other_id]
+    local other = player and player:character_name() or tostring(other_id)
+    local caption, text, icon
+    if data.amount > 0 then
+        caption = game.translate_string("general_" .. (outgoing and "out" or "in") .. "_money")
+        icon = outgoing and "ui_inGame2_Dengi_otdani" or "ui_inGame2_Dengi_polucheni"
+        text = string.format(game.translate_string(outgoing and "st_at_gave_money" or "st_at_got_money"), tostring(data.amount), other)
+    else
+        caption = game.translate_string("general_" .. (outgoing and "out" or "in") .. "_item")
+        icon = outgoing and "ui_inGame2_Predmet_otdan" or "ui_inGame2_Predmet_poluchen"
+        text = string.format(game.translate_string(outgoing and "st_at_gave_item" or "st_at_got_item"), ui_item.get_sec_name(data.section), other)
+    end
+    if (data.count or 1) > 1 then
+        text = string.format(game.translate_string("st_at_items_count"), text, tostring(data.count))
+    end
+    db.actor:give_game_news(caption, text, icon, 0, 3000)
+    if ui_inventory.GUI then ui_inventory.GUI.update_info = true end
+end
+
+local function tell_transfer(data)
+    for _, id in ipairs({ data.giver_id, data.taker_id }) do
+        local player = CoopManager:Players()[id]
+        if player then IRpcToActor(player, "MPMain_Eco_STOGETHER", "OnShowTransfer", ISerialize(data)) end
+    end
+end
+
+class "ATMoneyTransferDialog" (CUIScriptWnd)
+
+function ATMoneyTransferDialog:__init() super()
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+    self:SetAutoDelete(true)
+
+    local xml = CScriptXmlInit()
+    xml:ParseFile("ui_at_trade.xml")
+    local dialog = xml:InitStatic("at_money", self)
+    xml:InitStatic("at_money:frame_base", dialog)
+    xml:InitStatic("at_money:caption", dialog)
+    self.balance = xml:InitTextWnd("at_money:balance", dialog)
+    xml:InitStatic("at_money:frame_list", dialog)
+    self.players = xml:InitListBox("at_money:players", dialog)
+    xml:InitStatic("at_money:amount_label", dialog)
+    self.amount = xml:InitEditBox("at_money:amount", dialog)
+    self.players:ShowSelectedItem(true)
+    self:Register(self.players, "at_money_players")
+    self:Register(self.amount, "at_money_amount")
+    self:Register(xml:Init3tButton("at_money:btn_send", dialog), "at_money_send")
+    self:Register(xml:Init3tButton("at_money:btn_cancel", dialog), "at_money_cancel")
+    self:AddCallback("at_money_send", ui_events.BUTTON_CLICKED, self.OnSend, self)
+    self:AddCallback("at_money_cancel", ui_events.BUTTON_CLICKED, self.Close, self)
+end
+
+function ATMoneyTransferDialog:Reset()
+    self.targets = targets(0)
+    self.players:RemoveAll()
+    if #self.targets == 0 then
+        self.players:AddTextItem("st_at_money_nobody")
+    else
+        for _, target in ipairs(self.targets) do
+            self.players:AddTextItem(target.name)
+        end
+        self.players:SetSelectedIndex(0)
+    end
+    self.balance:SetText(string.format(game.translate_string("st_at_money_balance"), tostring(db.actor:money())))
+    self.amount:SetText("")
+    self.amount:CaptureFocus(true)
+end
+
+function ATMoneyTransferDialog:OnSend()
+    local target = self.targets[tonumber(self.players:GetSelectedIndex()) + 1]
+    local amount = math.floor(tonumber(self.amount:GetText()) or 0)
+    if not target then
+        actor_menu.set_msg(1, game.translate_string("st_at_money_nobody"), 4)
+    elseif amount < 1 or amount > db.actor:money() then
+        actor_menu.set_msg(1, game.translate_string("st_at_money_bad_amount"), 4)
+    else
+        CoopManager:transfer_money(target.id, amount)
+        self:Close()
+    end
+end
+
+function ATMoneyTransferDialog:OnKeyboard(dik, action)
+    local result = CUIScriptWnd.OnKeyboard(self, dik, action)
+    if result == false and action == ui_events.WINDOW_KEY_PRESSED and dik == DIK_keys.DIK_ESCAPE then
+        self:Close()
+        return true
+    end
+    return result
+end
+
+function ATMoneyTransferDialog:Close()
+    self.amount:CaptureFocus(false)
+    self:HideDialog()
+    Unregister_UI("ATMoneyTransferDialog")
+end
+
+local function open_money_window()
+    money_window = money_window or ATMoneyTransferDialog()
+    if not money_window:IsShown() then
+        money_window:ShowDialog(true)
+        Register_UI("ATMoneyTransferDialog", "MPMain_Eco_STOGETHER")
+    end
+    money_window:Reset()
+end
+
+-- Part of a stack to one player: the window pattern of the money transfer, then one engine transfer per item,
+-- each checked by the engine on its own; the plain "give" entry still moves the item clicked.
+class "ATStackTransferDialog" (CUIScriptWnd)
+
+function ATStackTransferDialog:__init() super()
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+    self:SetAutoDelete(true)
+
+    local xml = CScriptXmlInit()
+    xml:ParseFile("ui_at_trade.xml")
+    local dialog = xml:InitStatic("at_stack", self)
+    xml:InitStatic("at_stack:frame_base", dialog)
+    xml:InitStatic("at_stack:caption", dialog)
+    self.stack = xml:InitTextWnd("at_stack:stack", dialog)
+    xml:InitStatic("at_stack:amount_label", dialog)
+    self.amount = xml:InitEditBox("at_stack:amount", dialog)
+    self:Register(self.amount, "at_stack_amount")
+    self:Register(xml:Init3tButton("at_stack:btn_send", dialog), "at_stack_send")
+    self:Register(xml:Init3tButton("at_stack:btn_cancel", dialog), "at_stack_cancel")
+    self:AddCallback("at_stack_send", ui_events.BUTTON_CLICKED, self.OnSend, self)
+    self:AddCallback("at_stack_cancel", ui_events.BUTTON_CLICKED, self.Close, self)
+end
+
+-- the items of the stack that are still this player's and of its section, the clicked one first
+local function stack_items(ids, section)
+    local out = {}
+    for _, id in ipairs(ids) do
+        local item = level.object_by_id(id)
+        if item and item:section() == section and item:parent() and item:parent():id() == db.actor:id() then out[#out + 1] = id end
+    end
+    return out
+end
+
+function ATStackTransferDialog:Reset(ids, section, target)
+    self.ids, self.section, self.target = ids, section, target
+    self.stack:SetText(string.format(game.translate_string("st_at_stack_size"), ui_item.get_sec_name(section), tostring(#ids))
+        .. "\\n" .. game.translate_string("st_at_give_item") .. " " .. target.name)
+    self.amount:SetText(tostring(#ids))
+    self.amount:CaptureFocus(true)
+end
+
+function ATStackTransferDialog:OnSend()
+    local ids = stack_items(self.ids, self.section)
+    local amount = math.floor(tonumber(self.amount:GetText()) or 0)
+    if amount < 1 or amount > #ids then
+        actor_menu.set_msg(1, game.translate_string("st_at_stack_bad_amount"), 4)
+        return
+    end
+    for index = 1, amount do
+        CoopManager:transfer_item(ids[index], self.target.id)
+    end
+    self:Close()
+end
+
+function ATStackTransferDialog:OnKeyboard(dik, action)
+    local result = CUIScriptWnd.OnKeyboard(self, dik, action)
+    if result == false and action == ui_events.WINDOW_KEY_PRESSED then
+        if dik == DIK_keys.DIK_ESCAPE then
+            self:Close()
+            return true
+        elseif dik == DIK_keys.DIK_RETURN or dik == DIK_keys.DIK_NUMPADENTER then
+            self:OnSend()
+            return true
+        end
+    end
+    return result
+end
+
+function ATStackTransferDialog:Close()
+    self.amount:CaptureFocus(false)
+    self:HideDialog()
+    Unregister_UI("ATStackTransferDialog")
+end
+
+local function open_stack_window(ids, section, target)
+    stack_window = stack_window or ATStackTransferDialog()
+    if not stack_window:IsShown() then
+        stack_window:ShowDialog(true)
+        Register_UI("ATStackTransferDialog", "MPMain_Eco_STOGETHER")
+    end
+    stack_window:Reset(ids, section, target)
+end
+
+local function actor_on_net_destroy()
+    if money_window and money_window:IsShown() then
+        money_window:Close()
+    end
+    if stack_window and stack_window:IsShown() then
+        stack_window:Close()
+    end
+    money_window, stack_window = nil, nil
+    answered, discounts = {}, {}
+end
+
+-- the inventory context menu: one "give" entry per nearby player, and one for the money item
+local function give_item_condition(self, obj, bag, function_name, slot)
+    return item_targets[slot] ~= nil and SYS_GetParam(1, obj:section(), "at_money_transfer") ~= true
+end
+
+local function give_item_name(self, item_id, bag, function_name, slot)
+    local target = item_targets[slot]
+    return target and game.translate_string("st_at_give_item") .. " " .. target.name or nil
+end
+
+local function give_item_action(self, item_id, bag, function_name, slot)
+    if item_targets[slot] then
+        CoopManager:transfer_item(item_id, item_targets[slot].id)
+    end
+end
+
+-- the clicked cell and the items stacked in it
+local function cell_items(self, item_id, bag)
+    local cell = self.CC[bag] and self.CC[bag]:GetCell_ID(item_id)
+    local ids = { item_id }
+    for id in pairs(cell and cell.childs or {}) do
+        if id ~= item_id then ids[#ids + 1] = id end
+    end
+    return ids
+end
+
+local function give_some_condition(self, obj, bag, function_name, slot)
+    return item_targets[slot] ~= nil and SYS_GetParam(1, obj:section(), "at_money_transfer") ~= true
+        and #cell_items(self, obj:id(), bag) > 1
+end
+
+local function give_some_name(self, item_id, bag, function_name, slot)
+    local target = item_targets[slot]
+    return target and game.translate_string("st_at_give_some") .. " " .. target.name or nil
+end
+
+local function give_some_action(self, item_id, bag, function_name, slot)
+    local item, target = level.object_by_id(item_id), item_targets[slot]
+    if item and target then
+        open_stack_window(stack_items(cell_items(self, item_id, bag), item:section()), item:section(), target)
+    end
+end
+
+local function give_money_condition(self, obj)
+    return SYS_GetParam(1, obj:section(), "at_money_transfer") == true
+end
+
+local function init_properties(self, obj, bag)
+    item_targets = targets(CoopManager:trade_radius())
+    for i = 1, CoopManager:count() do
+        self.properties["at_give_item_" .. i] = {
+            index = 25 + i, name_func = { "ATGiveItemName", i }, mode = { inventory = true },
+            cont = { actor_bag = true, actor_equ = true, actor_belt = true },
+            precondition1 = { "ATGiveItemCondition", i }, action = { "ATGiveItemAction", i },
+        }
+        self.properties["at_give_some_" .. i] = {
+            index = 25 + CoopManager:count() + i, name_func = { "ATGiveSomeName", i }, mode = { inventory = true },
+            cont = { actor_bag = true, actor_equ = true, actor_belt = true },
+            precondition1 = { "ATGiveSomeCondition", i }, action = { "ATGiveSomeAction", i },
+        }
+    end
+    self.properties.at_give_money = {
+        index = 1000, name = "st_at_give_money", mode = { inventory = true },
+        cont = { actor_bag = true, actor_equ = true, actor_belt = true },
+        precondition1 = { "ATGiveMoneyCondition" }, action = { "ATGiveMoneyAction" },
+    }
+    return OLD_init_properties(self, obj, bag)
+end
+
+function Patch()
+    actor_menu_inventory.CUIActorMenu_OnMode_Trade = on_mode_trade
+    actor_menu_inventory.CUIActorMenu_OnMode_Upgrade = on_mode_upgrade
+    ui_companion_inv.start = companion_start
+    ui_inventory.start = inventory_start
+    RegisterScriptCallback("ActorMenu_on_mode_changed", on_mode_changed)
+
+    ui_inventory.UIInventory.InitProperties = init_properties
+    ui_inventory.UIInventory.ATGiveItemCondition = give_item_condition
+    ui_inventory.UIInventory.ATGiveItemName = give_item_name
+    ui_inventory.UIInventory.ATGiveItemAction = give_item_action
+    ui_inventory.UIInventory.ATGiveSomeCondition = give_some_condition
+    ui_inventory.UIInventory.ATGiveSomeName = give_some_name
+    ui_inventory.UIInventory.ATGiveSomeAction = give_some_action
+    ui_inventory.UIInventory.ATGiveMoneyCondition = give_money_condition
+    ui_inventory.UIInventory.ATGiveMoneyAction = open_money_window
+    RegisterScriptCallback("actor_on_net_destroy", actor_on_net_destroy)
+
+    if IIsHost() then
+        -- The trade and upgrade phrases open the window inside another player's host-run step; the window itself
+        -- opens a frame later, after the step gave db.actor back to the host, so they are routed at the phrase.
+        dialogs.npc_is_trader = function(a, b)
+            if not open_remote(dialogs.who_is_npc(a, b)) then return OLD_npc_is_trader(a, b) end
+        end
+        dialogs.npc_is_tech = function(a, b)
+            if not open_remote(dialogs.who_is_npc(a, b), "OnOpenUpgrade") then return OLD_npc_is_tech(a, b) end
+        end
+        RegisterScriptCallback("actor_on_item_drop", player_item_drop)
+        RegisterScriptCallback("actor_on_item_take", player_item_take)
+        RegisterScriptCallback("coop_actor_on_item_drop", player_item_drop)
+        RegisterScriptCallback("coop_actor_on_item_take", player_item_take)
+        RegisterScriptCallback("npc_on_item_take", npc_on_item_take)
+        RegisterScriptCallback("npc_on_item_drop", npc_on_item_drop)
+        -- every change the host makes to the economy and the difficulty is told to the players
+        game_difficulties.set_eco_factor = function(key, value)
+            OLD_set_eco_factor(key, value)
+            OnICustomScriptAction("MPMain_Eco_STOGETHER", "OnEconomy", ISerialize({ values = { [key] = value } }), false, 0)
+        end
+        game_difficulties.set_game_factor = function(key, value)
+            OLD_set_game_factor(key, value)
+            OnICustomScriptAction("MPMain_Eco_STOGETHER", "OnDifficulty", ISerialize({ values = { [key] = value } }), false, 0)
+        end
+        return
+    end
+
+    -- A peer's own options do not change the difficulty.
+    game_difficulties.set_eco_factor = NOP
+    game_difficulties.set_game_factor = NOP
+
+    -- A peer's own use of an npc restocks it here: the stock marks every item of the trader destroyed on this machine,
+    -- and the window skips them until the peer rejoins.
+    trade_manager.update = NOP
+    trade_manager.get_buy_discount = function(npc_id)
+        return discounts[npc_id] and discounts[npc_id].buy or OLD_buy_discount(npc_id)
+    end
+    trade_manager.get_sell_discount = function(npc_id)
+        return discounts[npc_id] and discounts[npc_id].sell or OLD_sell_discount(npc_id)
+    end
+end
+
+-- ENGINE
+
+-- the engine calls this on the host after a completed transfer; the items of one stack arrive as many transfers in a tick
+function announce_transfer(giver_id, taker_id, section, amount)
+    if amount > 0 then
+        return tell_transfer({ giver_id = giver_id, taker_id = taker_id, section = section, amount = amount })
+    end
+    local key = giver_id .. ":" .. taker_id .. ":" .. section
+    announced[key] = announced[key] or { giver_id = giver_id, taker_id = taker_id, section = section, amount = 0, count = 0 }
+    announced[key].count = announced[key].count + 1
+    CreateTimeEvent("MPMain_Eco_STOGETHER", "announce_transfers", 0, function()
+        for _, row in pairs(announced) do tell_transfer(row) end
+        announced = {}
+        return true
+    end)
+end

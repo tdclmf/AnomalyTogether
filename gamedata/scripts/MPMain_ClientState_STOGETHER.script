@@ -1,0 +1,180 @@
+-- Personal persistence uses the native save transport; every root outside WORLD_ROOTS follows a character.
+
+local OLD_reinit = bind_stalker.actor_binder.reinit
+local OLD_first_update = bind_stalker_ext.actor_on_first_update
+local OLD_time_global = time_global
+local default_factions = {}
+local clock_updates = 0
+local pending_personal
+
+-- the faction a player started with; the host reads it from the record the player last uploaded
+function DefaultFaction(actor)
+    if IsActorLocal(actor) then
+        return gameplay_disguise.get_default_comm()
+    end
+    return default_factions[actor:id()] or actor:character_community():gsub("^actor_", "")
+end
+
+local function count_clock_update()
+    clock_updates = clock_updates + 1
+    if clock_updates < 2 then return end
+    UnregisterScriptCallback("actor_on_update", count_clock_update)
+    _G.time_global = OLD_time_global
+end
+
+-- ENGINE
+
+function RestoredClientState()
+    local id = db.actor:id()
+    local record = pending_personal and marshal.decode(pending_personal)
+    local saved = record and record.data or { GAME_VERSION = GAME_VERSION }
+    local own = record and saved.game_object[record.actor_id] or { pstor_all = {}, pstor_ctime = {} }
+    saved.game_object = { [id] = own }
+    return marshal.encode({ actor_id = id, data = saved })
+end
+
+-- what a single player's save writes (alife_storage_manager before_save and the actor binder), for the declared personal roots
+function CollectClientState()
+    local data, id = alife_storage_manager.get_state(), db.actor:id()
+    data.GAME_VERSION = GAME_VERSION
+    SendScriptCallback("save_state", data)
+    local saved = { game_object = { [id] = alife_storage_manager.get_game_object_state(db.actor, true) } }
+    for key, value in pairs(data) do
+        if not MPMain_WorldState_STOGETHER.WORLD_ROOTS[key] then saved[key] = value end
+    end
+    -- the edits below are for this record, not for the live tables
+    saved = marshal.clone(saved)
+    local own = saved.game_object[id]
+    own.pstor_all, own.pstor_ctime = {}, {}
+    for key, value in pairs(db.storage[id].pstor or {}) do
+        if not MPMain_Tasks_STOGETHER.IsSharedVar(key) then own.pstor_all[key] = value end
+    end
+    for key, value in pairs(db.storage[id].pstor_ctime or {}) do
+        if not MPMain_Tasks_STOGETHER.IsSharedVar(key) then own.pstor_ctime[key] = value end
+    end
+    for root, keys in pairs(MPMain_WorldState_STOGETHER.WORLD_KEYS) do
+        for key in pairs(keys) do
+            if saved[root] then saved[root][key] = nil end
+        end
+    end
+    for root in pairs(MPMain_WorldState_STOGETHER.ITEM_ROOTS) do
+        for item_id in pairs(saved[root] or {}) do
+            local item = level.object_by_id(tonumber(item_id))
+            local holder = item and item:parent()
+            if not (holder and holder:id() == id) then saved[root][item_id] = nil end
+        end
+    end
+    return marshal.encode({ actor_id = id, data = saved })
+end
+
+function SaveClientState(id, encoded)
+    local record = marshal.decode(encoded)
+    -- The record stays opaque owner data; the host keeps the personal variables its own dialogs and tasks read.
+    local own = record.data.game_object[id]
+    local storage = db.storage[id] or {}
+    db.storage[id] = storage
+    storage.pstor, storage.pstor_ctime = own.pstor_all, own.pstor_ctime
+    se_save_var(id, nil, "at_lua", encoded)
+    SendScriptCallback("coop_personal_saved", id, record.data)
+    return true
+end
+
+-- the player's record, and the world it joins, under the actor ID it has in this session;
+-- a new character (no ID yet: the engine passes none) gets the world alone
+function RestoreClientState(id)
+    local encoded = id and se_load_var(id, nil, "at_lua")
+    if encoded then
+        local record = marshal.decode(encoded)
+        local own = record.data.game_object[record.actor_id]
+        local storage = db.storage[id] or {}
+        db.storage[id] = storage
+        storage.pstor, storage.pstor_ctime = own.pstor_all, own.pstor_ctime
+        SendScriptCallback("coop_personal_saved", id, record.data)
+    end
+    return marshal.encode({ actor_id = id, client = encoded, world = MPMain_WorldState_STOGETHER.CollectWorldState() })
+end
+
+-- The host restores script state before ALife registration and runtime objects.
+function LoadClientState(encoded)
+    local envelope = marshal.decode(encoded)
+    -- Keep the original bytes until first-update listeners finish rebuilding live state.
+    pending_personal = envelope.client
+    local data = alife_storage_manager.get_state()
+    MPMain_WorldState_STOGETHER.LoadWorldState(envelope.world)
+    if envelope.client then
+        local record = marshal.decode(envelope.client)
+        for key, value in pairs(record.data) do
+            if not MPMain_WorldState_STOGETHER.WORLD_ROOTS[key] then data[key] = value end
+        end
+        data.game_object[envelope.actor_id] = record.data.game_object[record.actor_id]
+    end
+    MPMain_WorldState_STOGETHER.LoadWorldKeys(envelope.world)
+    _G.AC_ID = envelope.actor_id
+    alife_storage_manager.on_before_load_state()
+    SendScriptCallback("load_state", data)
+    return true
+end
+
+-- the PDA message history lives in the actor's registry in this process only: it goes with the personal record, whole as on the host
+local saved_news
+
+local function save_actor(data)
+    local actor = level.object_by_id(IIsHost() and 0 or AC_ID)
+    local binder = actor and actor:binded_object()
+    if binder then binder:save_state(data) end
+end
+
+local function save_news(data)
+    data.coop_news = saved_news or db.actor:game_news_pack()
+end
+
+local function load_news(data)
+    saved_news, data.coop_news = data.coop_news, nil
+end
+
+local function restore_news()
+    if saved_news then db.actor:game_news_unpack(saved_news) end
+    saved_news = nil
+end
+
+function Patch()
+    local host = IIsHost()
+    -- Native binder errors can free the binder without running net_destroy.
+    bind_stalker.actor_binder.reinit = function(self)
+        if not host then _G.AC_ID = self.object:id() end
+        OLD_reinit(self)
+        UnregisterScriptCallback("save_state", self)
+        if host then return end
+
+        local state = alife_storage_manager.get_game_object_state(self.object)
+        if state then
+            self.st.pstor, self.st.pstor_ctime = state.pstor_all or {}, state.pstor_ctime or {}
+            state.pstor_all, state.pstor_ctime = nil, nil
+            if state.actor_binder then
+                state.actor_binder.game_difficulty = level.get_game_difficulty()
+                state.actor_binder.simulation_started = SIMBOARD.simulation_started
+            end
+        end
+    end
+    RegisterScriptCallback("save_state", save_actor)
+    if host then
+        RegisterScriptCallback("coop_personal_saved", function(id, personal) default_factions[id] = personal.default_faction end)
+        RegisterScriptCallback("coop_player_left", function(id) default_factions[id] = nil end)
+        return
+    end
+    local held = OLD_time_global()
+    _G.time_global = function() return held end
+    bind_stalker_ext.actor_on_first_update = function(binder, delta)
+        OLD_first_update(binder, delta)
+        pending_personal = nil
+        CoopManager:start_client_autosave()
+    end
+    RegisterScriptCallback("actor_on_update", count_clock_update)
+    RegisterScriptCallback("actor_on_net_destroy", function()
+        _G.time_global = OLD_time_global
+        pending_personal = nil
+    end)
+    RegisterScriptCallback("save_state", save_news)
+    RegisterScriptCallback("load_state", load_news)
+    RegisterScriptCallback("actor_on_first_update", restore_news)
+end

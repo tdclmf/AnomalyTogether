@@ -1,0 +1,47 @@
+-- MPMain_ObjectSound: a sound a world object plays by its scheme (a megaphone, a siren) is started by the host's logic; every player hears it at the object.
+
+local OLD_play = sound_theme.object_sound.play
+
+local playing = {} -- object id -> this machine's copy of the sound that object plays: the sound and its PDA copy
+
+-- PEER
+
+local function pda_copy(object, file)
+    if object:position():distance_to_sqr(db.actor:position()) < 5 or not getFS():exist("$game_sounds$", file .. "_pda.ogg") then return end
+    local pda = sound_object(file .. "_pda")
+    pda:play_at_pos(db.actor, VEC_ZERO, 0, sound_object.s2d)
+    pda.volume = 0.8
+    return pda
+end
+
+function OnObjectSound(data)
+    local object = level.object_by_id(data.id)
+    if not object then return end
+    local last = playing[data.id]
+    if last then
+        last.sound:stop()
+        if last.pda then last.pda:stop() end
+    end
+    local sound = sound_object(data.file)
+    sound:play_at_pos(object, object:position(), 0, sound_object.s3d)
+    playing[data.id] = { sound = sound, pda = pda_copy(object, data.file) }
+end
+
+local function actor_on_net_destroy()
+    playing = {}
+end
+
+function Patch()
+    if IIsHost() then
+        sound_theme.object_sound.play = function(self, obj_id, ...)
+            local started = OLD_play(self, obj_id, ...)
+            if started then
+                OnICustomScriptAction("MPMain_ObjectSound_STOGETHER", "OnObjectSound", ISerialize({ id = obj_id, file = self.snd_obj:name() }), false, 0)
+            end
+            return started
+        end
+        return
+    end
+    RegisterScriptCallback("actor_on_net_destroy", actor_on_net_destroy)
+    sound_theme.object_sound.play = RETURN_FALSE
+end

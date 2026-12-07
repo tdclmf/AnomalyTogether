@@ -1,0 +1,76 @@
+-- NPC PDA: a PDA's messages travel with the item to the player who holds it; the stash a message names is filled by the host. The Milspec PDA's faction progress needs those messages, so it is counted when they arrive.
+
+local OLD_select_message = ui_pda_npc_tab.pda_npc_tab.OnSelectMessage
+local TEXT_FIELDS = { "topic_title", "leader", "base", "trader", "mechanic", "map", "pointer", "directional", "enemy", "rf_map" }
+
+-- a widget of the tab that takes every call and answers zero
+local widget = setmetatable({}, { __index = function() return function() return 0 end end })
+
+function ReadNpcPdaStash(data)
+    if not IIsHost() then return end
+    local item = level.object_by_id(data.id)
+    local info = item and se_load_var(item:id(), nil, "info")
+    local msg = info and info.msg[data.indx]
+    if not (msg and msg.stash and not msg.stash_read and alife_object(msg.stash)) then return end
+    -- the stock tab fills the stash while it shows the message: it is run here on a tab with nothing to draw
+    local tab = setmetatable({ msg = info.msg, contact = info.contact,
+        message_list = { GetSize = function() return 1 end, GetSelectedItem = function() return { indx = data.indx } end } },
+        { __index = function() return widget end })
+    IRunAs(CoopManager:RpcSender(), nil, OLD_select_message, tab)
+    se_save_var(item:id(), nil, "info", info)
+end
+
+-- reading a message with a stash asks the host to fill it
+local function on_select_message(self, ...)
+    local selected = self.message_list:GetSelectedItem()
+    local msg = selected and self.msg[selected.indx]
+    if msg and msg.stash and not msg.stash_read then
+        local pda = db.actor:item_in_slot(14) or db.actor:active_item()
+        OnICustomScriptAction("at_npc_pda_patch", "ReadNpcPdaStash", ISerialize({ id = pda:id(), indx = selected.indx }), true, 0)
+    end
+    return OLD_select_message(self, ...)
+end
+
+local function read(item)
+    if not item_device.device_npc_pda[item:section()] then return end
+    local info = se_load_var(item:id(), nil, "info")
+    if not info then return end
+    local text = {}
+    for _, msg in ipairs(info.msg) do
+        for _, field in ipairs(TEXT_FIELDS) do
+            local key = msg[field]
+            if key then text[key] = game.translate_string(key) end
+        end
+        for _, key in ipairs(msg.topic) do text[key] = game.translate_string(key) end
+    end
+    return { info = info, text = text }
+end
+
+-- The host counts the numbered variants of a message part in its own language, so it can pick one this player's language does not have:
+-- the player gets another variant of the same part in its language, and only a part with none is shown as the host's text.
+local function in_my_language(key, host_text)
+    if game.translate_string(key) ~= key then return key end
+    local variants = key:find("%d$") and utils_data.collect_translations((key:gsub("%d+$", "")))
+    return variants and variants[math.random(#variants)] or host_text
+end
+
+local function write(item, value, save)
+    for _, msg in ipairs(value.info.msg) do
+        for _, field in ipairs(TEXT_FIELDS) do
+            local key = msg[field]
+            if key then msg[field] = in_my_language(key, value.text[key]) end
+        end
+        for index, key in ipairs(msg.topic) do
+            msg.topic[index] = in_my_language(key, value.text[key])
+        end
+    end
+    save(item:id(), nil, "info", value.info)
+    -- the faction progress a PDA gives is counted once, now that its messages are here
+    if item_milpda and not IIsHost() then item_milpda.actor_on_item_take(item) end
+end
+
+function Patch()
+    MPMain_Items_STOGETHER.Declare("info", read, write)
+    if IIsHost() then return end
+    ui_pda_npc_tab.pda_npc_tab.OnSelectMessage = on_select_message
+end

@@ -1,0 +1,8 @@
+-- Streamlined upgrades: a kit's re-roll on first sight creates and releases objects wherever the kit lies, so it is the host's alone.
+
+function Patch()
+    if not kit_binder or IIsHost() then return end
+    kit_binder.kit_binder.update = function(self)
+        self.first_update = true
+    end
+end

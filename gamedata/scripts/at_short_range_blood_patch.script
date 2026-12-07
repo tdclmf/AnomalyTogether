@@ -1,0 +1,51 @@
+-- Painter of the Zone: the host picks a hit's blood as the shooter (MPMain_Combat), every machine shows its particles and wallmarks, and bullet time follows the host's shots only, because it slows the world for everyone.
+
+local OLD_play_particle = short_range_blood_particles and short_range_blood_particles.play_particle
+local OLD_trigger = short_range_blood_bullet_time and short_range_blood_bullet_time.trigger
+
+local function play_particle(name, pos, dir, ttl, limit)
+    CoopManager:rpc_all("at_short_range_blood_patch", "OnParticle", ISerialize({ name = name, x = pos.x, y = pos.y, z = pos.z,
+        dx = dir and dir.x, dy = dir and dir.y, dz = dir and dir.z, ttl = ttl, limit = limit }))
+end
+
+local function place_skeleton(_, target, section, start, dir, size, ttl)
+    CoopManager:rpc_all("at_short_range_blood_patch", "OnSkeletonWallmark", ISerialize({ id = target:id(), section = section,
+        x = start.x, y = start.y, z = start.z, dx = dir.x, dy = dir.y, dz = dir.z, size = size, ttl = ttl }))
+end
+
+local function place(_, dir, start, dist, size, section, target, ttl, rotation)
+    CoopManager:rpc_all("at_short_range_blood_patch", "OnWallmark", ISerialize({ id = target:id(), section = section,
+        x = start.x, y = start.y, z = start.z, dx = dir.x, dy = dir.y, dz = dir.z, dist = dist, size = size, ttl = ttl, rotation = rotation }))
+end
+
+local wallmarks = { place_skeleton = place_skeleton, place = place }
+
+local function shared_wallmarks()
+    return wallmarks
+end
+
+local function trigger(target, bone_id)
+    if db.actor:id() == 0 then return OLD_trigger(target, bone_id) end
+end
+
+function OnParticle(data)
+    OLD_play_particle(data.name, vector():set(data.x, data.y, data.z), data.dx and vector():set(data.dx, data.dy, data.dz), data.ttl, data.limit)
+end
+
+function OnSkeletonWallmark(data)
+    wallmarks_manager():place_skeleton(level.object_by_id(data.id), data.section, vector():set(data.x, data.y, data.z),
+        vector():set(data.dx, data.dy, data.dz), data.size, data.ttl)
+end
+
+function OnWallmark(data)
+    wallmarks_manager():place(vector():set(data.dx, data.dy, data.dz), vector():set(data.x, data.y, data.z),
+        data.dist, data.size, data.section, level.object_by_id(data.id), data.ttl, data.rotation)
+end
+
+function Patch()
+    if not short_range_blood_particles or not IIsHost() then return end
+    short_range_blood_particles.play_particle = play_particle
+    short_range_blood_wm.wallmarks_manager = shared_wallmarks
+    short_range_blood_dismemb.wallmarks_manager = shared_wallmarks
+    short_range_blood_bullet_time.trigger = trigger
+end

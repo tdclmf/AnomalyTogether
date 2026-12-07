@@ -1,0 +1,127 @@
+-- Optional Dorn 0.1.18 adapter. Its files, OMF, callbacks and MCM stay intact.
+local roots={"bip01_l_thigh","bip01_r_thigh","bip01_l_upperarm","bip01_r_upperarm"}
+local release_hooks
+
+local function hide_setting()
+    local value=ui_mcm and ui_mcm.get("dorn_prone_fix/main/hide_prone_bones")
+    return value==nil or value==true or value==1
+end
+
+local function same_visual(guard)
+    if not db or db.actor~=guard.actor or not guard.visual then return false end
+    local ok,visual=pcall(guard.actor.get_visual_name,guard.actor)
+    return ok and visual==guard.visual
+end
+
+local function show_limbs(guard)
+    if guard.bones_captured then return end
+    guard.bones_captured=true
+    guard.hide_initial=hide_setting()
+    local actor=guard.actor
+    if not guard.hide_initial or not same_visual(guard)
+        or not actor.get_bone_id or not actor.bone_visible or not actor.set_bone_visible then return end
+    for _,name in ipairs(roots) do
+        local ok,err=pcall(function()
+            local id=actor:get_bone_id(name)
+            if type(id)~="number" or id<0 or id==65535 then return end
+            -- Only touch subtrees already hidden by Dorn's recursive policy.
+            -- Visible limb roots (and the independently managed head) stay as-is.
+            if actor:bone_visible(name,false)==false then
+                guard.bones[#guard.bones+1]=name
+                actor:set_bone_visible(name,true,true,false)
+            end
+        end)
+        if not ok then printf("[ZoneActions] Prone limb visibility unavailable: %s",tostring(err)) end
+    end
+end
+
+local function install(guard,module)
+    local original=rawget(module,"ready")
+    local previous=guard.owners[module]
+    if previous and original==previous.wrapper then return end
+    if type(original)~="function" then return end
+    local hook={module=module,original=original}
+    hook.wrapper=function(mod_id,...)
+        local _,loader=...
+        if mod_id=="dorn_prone_fix" and guard.active then
+            -- The update passes its own configuration loader explicitly. Save
+            -- that callable only to replay a changed hide setting after exit.
+            if type(loader)=="function" then guard.refresh[loader]=true end
+            return nil
+        end
+        if mod_id=="dorn_prone_fix" and guard.pending_refresh and type(loader)=="function" then
+            guard.pending_refresh=nil
+            local ok,err=pcall(loader)
+            release_hooks(guard)
+            if not ok then printf("[ZoneActions] Prone deferred refresh unavailable: %s",tostring(err)) end
+        end
+        return original(mod_id,...)
+    end
+    guard.hooks[#guard.hooks+1]=hook
+    guard.owners[module]=hook
+    module.ready=hook.wrapper
+end
+
+release_hooks=function(guard)
+    for i=#guard.hooks,1,-1 do
+        local hook=guard.hooks[i]
+        pcall(function()
+            if rawget(hook.module,"ready")==hook.wrapper then hook.module.ready=hook.original end
+        end)
+    end
+end
+
+function update(saved)
+    local guard=saved and saved.prone_fix
+    if not guard or not guard.active then return end
+    local now=time_global()
+    if now>=guard.next_scan then
+        guard.next_scan=now+1000
+        if type(rawget(_G,"dorn_prone_fix_main"))=="table" then
+            for name,module in pairs(_G) do
+                if type(name)=="string" and name:match("^dorn_sys_[%da-f]+$")
+                    and type(module)=="table" then install(guard,module) end
+            end
+        end
+    end
+    -- Reconcile a later wrapper without replacing it with a cached original.
+    for module in pairs(guard.owners) do install(guard,module) end
+    if #guard.hooks>0 then show_limbs(guard) end
+end
+
+function suspend(saved,actor)
+    if saved.prone_fix then return end
+    local guard={active=true,actor=actor,hooks={},owners={},refresh={},bones={},next_scan=0}
+    saved.prone_fix=guard -- Cleanup remains possible even if a later API fails.
+    if actor and actor.get_visual_name then
+        local ok,visual=pcall(actor.get_visual_name,actor)
+        if ok and type(visual)=="string" then guard.visual=visual end
+    end
+    update(saved)
+end
+
+function restore(saved)
+    local guard=saved and saved.prone_fix
+    if not guard then return end
+    saved.prone_fix=nil
+    guard.active=false
+    if not same_visual(guard) then release_hooks(guard);return end
+    local hide_now=hide_setting()
+    local changed=guard.hide_initial~=nil and hide_now~=guard.hide_initial
+    -- If a setting changed before the first update (e.g. paused main menu),
+    -- let the next native Dorn update supply its loader once, then unhook.
+    guard.pending_refresh=changed and not next(guard.refresh) or nil
+    if not guard.pending_refresh then release_hooks(guard) end
+    for _,name in ipairs(guard.bones) do
+        pcall(guard.actor.set_bone_visible,guard.actor,name,not hide_now,true,false)
+    end
+    -- A changed Dorn MCM value was read during the suspension, but ready()
+    -- deferred its bone changes. Apply only that requested policy now, after
+    -- IS has released the camera, without broadcasting unrelated callbacks.
+    if changed then
+        for loader in pairs(guard.refresh) do
+            local ok,err=pcall(loader)
+            if not ok then printf("[ZoneActions] Prone setting refresh unavailable: %s",tostring(err)) end
+        end
+    end
+end

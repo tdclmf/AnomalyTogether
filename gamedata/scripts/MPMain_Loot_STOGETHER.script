@@ -1,0 +1,423 @@
+-- MPMain_Loot_STOGETHER: corpse, stash and mutant loot is rolled and granted on the host; a peer keeps its own menus but cannot roll or create anything.
+
+local MUTANT_DECAY = ini_file("items\\settings\\mutant_loot.ltx"):r_float_ex("mutant_loot_mod", "decay_time") or 7200
+local BONUS_PART_CHANCE = ini_sys:r_float_ex("kit_hunt", "bonus_mutant_part_chance") or 0
+
+AddScriptCallback("monster_on_loot_granted")
+AddScriptCallback("coop_box_changed")
+AddScriptCallback("coop_box_used")
+
+local harvesters = {} -- host: mutant id -> id of the player whose loot window is open
+
+local changed_box = false -- the open box's contents changed; its window redraws once nothing is held
+local requested = {} -- peer: items asked to move and not yet answered by the host: item id -> { from, to, hidden }
+
+local OLD_dead_body_mode = actor_menu_inventory.CUIActorMenu_OnMode_DeadBodySearch
+local OLD_clear = release_body_manager.Crelease_body.clear
+local OLD_window_update = ui_inventory.UIInventory.Update
+local OLD_reset = ui_inventory.UIInventory.Reset
+local OLD_loot_refresh = ui_inventory.UIInventory.LMode_RefreshInventories
+local OLD_parse = ui_inventory.UIInventory.ParseInventory
+local OLD_parse_companion = ui_inventory.UIInventory.ParseInventory_Companion
+local OLD_sell = ui_inventory.UIInventory.TMode_Sell
+local OLD_buy = ui_inventory.UIInventory.TMode_Buy
+
+-- SOURCES
+
+-- the stock tables keep {count = n}; the wire carries plain counts
+local function counts(loot)
+    local out = {}
+    for section, entry in pairs(loot) do
+        if entry.count > 0 then
+            out[section] = entry.count
+        end
+    end
+    return out
+end
+
+-- CORPSES AND BOXES
+
+function OnCorpseLootRequest(data)
+    if not IIsHost() then return end
+    local corpse = level.object_by_id(data.id)
+    if not corpse then return end
+    local actor = CoopManager:RpcSender()
+    local first_search = not se_load_var(corpse:id(), corpse:name(), "death_dropped")
+    IRunAs(actor, corpse, death_manager.create_release_item, corpse)
+    -- the stock use_callback runs on the machine that presses use, which for a peer is not this one
+    if first_search then item_money.actor_on_loot_money(corpse) end
+    -- the stock check accepts only the actor with id 0, and the guaranteed drops are counted for the world
+    guaranteed_loot.npc_on_use(corpse, db.actor)
+    SendScriptCallback("coop_npc_on_use", corpse, actor)
+end
+
+function OnTreasureLootRequest(data)
+    if not IIsHost() then return end
+    local box = level.object_by_id(data.id)
+    if not box then return end
+    local actor = CoopManager:RpcSender()
+    IRunAs(actor, box, treasure_manager.try_spawn_treasure, box)
+    SendScriptCallback("coop_box_used", box, actor)
+end
+
+local function dead_body_mode(object)
+    if not IIsHost() and object then
+        if IsStalker(object) and not object:alive() then
+            OnICustomScriptAction("MPMain_Loot_STOGETHER", "OnCorpseLootRequest", ISerialize({ id = object:id() }), true)
+        elseif IsInvbox(object) then
+            OnICustomScriptAction("MPMain_Loot_STOGETHER", "OnTreasureLootRequest", ISerialize({ id = object:id() }), true)
+        end
+    end
+    return OLD_dead_body_mode(object)
+end
+
+-- MUTANTS (host)
+
+local function mutant_loot_callback(name, ...)
+    SendScriptCallback(name, ...)
+    if name ~= "monster_on_loot_init" then return end
+    local corpse, loot = ...
+    if corpse then
+        OnICustomScriptAction("MPMain_Loot_STOGETHER", "OnMutantLootInit", ISerialize({ id = corpse:id(), loot = loot }), false, 0)
+    end
+end
+
+local function hunting_kit()
+    local backpack = db.actor:item_in_slot(13)
+    if ui_options.get("gameplay/general/need_equipped_hkit") then
+        return backpack and backpack:section() == "kit_hunt"
+    end
+    return db.actor:object("kit_hunt") ~= nil
+end
+
+local function reply(actor, corpse, verdict, loot, granted)
+    IRpcToActor(actor, "MPMain_Loot_STOGETHER", "OnMutantLootState", ISerialize({ id = corpse:id(), section = corpse:section(),
+        verdict = verdict, loot = loot and counts(loot) or {}, granted = granted or 0 }))
+end
+
+local function open_mutant(actor, corpse)
+    local id = corpse:id()
+    if harvesters[id] and not CoopManager:Players()[harvesters[id]] then
+        -- the player who held the window left without closing it
+        harvesters[id] = nil
+        se_save_var(id, corpse:name(), "looted", false)
+    end
+
+    local st = db.storage[id]
+    if st and st.death_time and game.get_game_time():diffSec(st.death_time) > MUTANT_DECAY then
+        return reply(actor, corpse, "decayed")
+    elseif harvesters[id] and harvesters[id] ~= actor:id() or not harvesters[id] and se_load_var(id, corpse:name(), "looted") then
+        return reply(actor, corpse, "busy")
+    end
+
+    local loot = load_var(corpse, "loot", nil)
+    if not loot then
+        loot = {}
+        IRunAs(actor, corpse, ui_mutant_loot.loot_mutant, corpse:section(), corpse:clsid(), loot, nil, true, corpse)
+        save_var(corpse, "loot", loot)
+    end
+    if next(counts(loot)) == nil then
+        return reply(actor, corpse, "empty")
+    end
+
+    -- the stock window marks the body looted while it is open, so npcs leave it alone
+    harvesters[id] = actor:id()
+    se_save_var(id, corpse:name(), "looted", true)
+    xr_corpse_detection.set_valuable_loot(id, false)
+    reply(actor, corpse, "ok", loot)
+end
+
+function OnMutantLootRequest(data)
+    if not IIsHost() then return end
+    local corpse = level.object_by_id(data.id)
+    if corpse then
+        open_mutant(CoopManager:RpcSender(), corpse)
+    end
+end
+
+-- The parts are made through the provider's module field: a mod that sets their condition (by the knife) wraps it there, not the global.
+-- The sender names the loot that should remain; only the positive difference to the real stock is granted,
+-- so the same request twice grants nothing the second time.
+function OnMutantLootTake(data)
+    if not IIsHost() then return end
+    local corpse = level.object_by_id(data.id)
+    if not corpse then return end
+    local actor = CoopManager:RpcSender()
+
+    local loot = load_var(corpse, "loot", nil)
+    if not loot then return end
+    local granted, given = 0, {}
+    local huntkit = IRunAs(actor, nil, hunting_kit)
+    for section, entry in pairs(loot) do
+        local wanted = math.min(data.remaining[section] or entry.count, entry.count)
+        for _ = 1, entry.count - wanted do
+            IRunAs(actor, nil, item_knife.degradate)
+            IRunAs(actor, nil, ui_mutant_loot.alife_create_item, section, actor, ui_mutant_loot.item_prop_table)
+            granted = granted + 1
+            given[section] = (given[section] or 0) + 1
+            if huntkit and math.random(100) < BONUS_PART_CHANCE then
+                IRunAs(actor, nil, ui_mutant_loot.alife_create_item, section, actor, ui_mutant_loot.item_prop_table)
+            end
+        end
+        entry.count = wanted
+        if wanted == 0 then
+            loot[section] = nil
+        end
+    end
+    save_var(corpse, "loot", loot)
+    if granted > 0 then
+        SendScriptCallback("monster_on_loot_granted", corpse, actor, given)
+    end
+    reply(actor, corpse, "ok", loot, granted)
+end
+
+function OnMutantLootClose(data)
+    if not IIsHost() then return end
+    local corpse = level.object_by_id(data.id)
+    if not corpse then return end
+    harvesters[corpse:id()] = nil
+    local more = next(counts(load_var(corpse, "loot", {}))) ~= nil
+    se_save_var(corpse:id(), corpse:name(), "looted", not more)
+    xr_corpse_detection.set_valuable_loot(corpse:id(), more)
+end
+
+-- MUTANTS (peer window)
+
+function OnMutantLootInit(data)
+    local corpse = level.object_by_id(data.id)
+    if corpse then SendScriptCallback("monster_on_loot_init", corpse, data.loot) end
+end
+
+local function to_stock(loot)
+    local out = {}
+    for section, count in pairs(loot) do
+        out[section] = { count = count }
+    end
+    return out
+end
+
+-- the local feedback of a take, as the stock window plays it
+local function took_feedback()
+    local boost = (game_achievements.has_achievement("well_dressed") and 1 or 0) + (hunting_kit() and 1 or 0)
+    actor_effects.play_item_fx(boost == 0 and "mutant_looting" or "mutant_looting_boost_" .. boost)
+    xr_sound.set_sound_play(AC_ID, "inv_mutant_loot_animal")
+    game_statistics.increment_statistic("field_dressings")
+end
+
+function OnMutantLootState(data)
+    local gui = ui_mutant_loot.GUI
+    if data.verdict ~= "ok" then
+        gui:Close()
+        actor_menu.set_msg(1, game.translate_string(data.verdict == "decayed" and "st_body_decayed" or "st_body_useless"), data.verdict == "decayed" and 4 or 3)
+        return
+    end
+
+    gui.loot = to_stock(data.loot)
+    if not gui:IsShown() then
+        gui.id, gui.section, gui.obj = data.id, data.section, level.object_by_id(data.id)
+        gui.clsid = gui.obj:clsid()
+        gui:SetMutantImage()
+        if gui:FillList() then
+            Register_UI("UIMutantLoot", "ui_mutant_loot")
+        end
+        return
+    end
+
+    if data.granted > 0 then
+        took_feedback()
+    end
+    if not actor_effects.is_animations_on() and next(data.loot) then
+        gui:FillList()
+    else
+        gui:Close()
+    end
+end
+
+-- the window shows the stock the host sent, not a local roll
+local function fill_list(self)
+    -- Reset can run synchronously after start, before the host has returned the loot.
+    if not self.loot then return true end
+    local items = {}
+    for section, entry in pairs(self.loot) do
+        for _ = 1, entry.count do
+            items[#items + 1] = section
+        end
+    end
+    if #items == 0 then return end
+    self:ShowDialog(true)
+    self.CC:Reinit(items)
+    return true
+end
+
+local function take(self, loot_all)
+    local remaining = {}
+    for section, entry in pairs(self.loot) do
+        remaining[section] = loot_all and 0 or entry.count
+    end
+    if not loot_all then
+        for _, cell in pairs(self.CC.cell) do
+            if cell.flags.selected then
+                remaining[cell.section] = math.max(0, remaining[cell.section] - 1)
+            end
+        end
+    end
+    OnICustomScriptAction("MPMain_Loot_STOGETHER", "OnMutantLootTake", ISerialize({ id = self.id, remaining = remaining }), true)
+end
+
+local function close_state(self)
+    if not self.loot then return end
+    OnICustomScriptAction("MPMain_Loot_STOGETHER", "OnMutantLootClose", ISerialize({ id = self.id }), true)
+end
+
+local function start(object)
+    local gui = ui_mutant_loot.GUI or ui_mutant_loot.UIMutantLoot()
+    ui_mutant_loot.GUI = gui
+    se_save_var(object:id(), object:name(), "looted", false)
+    if gui:IsShown() then return end
+    gui.loot = nil
+    OnICustomScriptAction("MPMain_Loot_STOGETHER", "OnMutantLootRequest", ISerialize({ id = object:id() }), true)
+end
+
+-- BODIES
+
+-- a body stays while any player is near it, not only the host
+local function clear(self, all, dist)
+    if all ~= nil then
+        return OLD_clear(self, all, dist)
+    end
+
+    local radius = dist or ui_options.get("gameplay/general/corpse_min_dist") ^ 2
+    local near = {}
+    local players = CoopManager:Players()
+    for id in pairs(self.release_objects_table) do
+        local server = alife_object(id)
+        for _, player in pairs(server and players or {}) do
+            if player:position():distance_to_sqr(server.position) < radius then
+                near[id] = true
+                break
+            end
+        end
+    end
+    for id in pairs(near) do
+        self.release_objects_table[id] = nil
+    end
+    OLD_clear(self, all, dist)
+    for id in pairs(near) do
+        self.release_objects_table[id] = true
+    end
+end
+
+local function box_window_update(self)
+    OLD_window_update(self)
+    if self.mode == "loot" and changed_box and not self.item_in_hold then
+        changed_box = false
+        self:LMode_RefreshInventories()
+    end
+end
+
+-- PEER: the loot window shows a move at once, not a round trip later
+
+-- only the id-keyed lists, which the redraw compares with the window
+local function hide_requested(self, owner, id_list, inv)
+    if self.mode == "loot" and id_list and owner then
+        for id, move in pairs(requested) do
+            if move.from == owner:id() and inv[id] then
+                inv[id], move.hidden = nil, true
+            end
+        end
+    end
+    return inv
+end
+
+local function parse(self, npc, all, id_list, ...)
+    return hide_requested(self, npc, id_list, OLD_parse(self, npc, all, id_list, ...))
+end
+
+local function parse_companion(self, npc, id_list, ...)
+    return hide_requested(self, npc, id_list, OLD_parse_companion(self, npc, id_list, ...))
+end
+
+-- a window opened anew shows what is really there, a move the host refused included
+local function window_reset(self, ...)
+    requested = {}
+    return OLD_reset(self, ...)
+end
+
+-- asked to move and still where it was
+local function pending(id)
+    local move, item = requested[id], level.object_by_id(id)
+    if not (move and item) then return false end
+    local parent = item:parent()
+    return not parent or parent:id() == move.from
+end
+
+local function loot_refresh(self)
+    OLD_loot_refresh(self)
+    for id, move in pairs(requested) do
+        local item = level.object_by_id(id)
+        local parent = item and item:parent()
+        if not pending(id) then
+            requested[id] = nil
+            -- the stock reports a box move from the one redraw that sees both sides, which a hidden item never gets
+            if move.hidden and parent and parent:id() == move.to then
+                local source = level.object_by_id(move.from)
+                if IsInvbox(parent) then
+                    SendScriptCallback("actor_on_item_put_in_box", parent, item)
+                elseif move.to == db.actor:id() and source and IsInvbox(source) then
+                    SendScriptCallback("actor_on_item_take_from_box", source, item)
+                end
+            end
+        end
+    end
+end
+
+-- PEER: a deal pays for all its list holds, and the items stay listed until the host has moved them
+
+-- no new deal while an item of the last one has not left yet, or a second press pays for it again
+local function settled_deal(deal, list)
+    return function(self)
+        for id in pairs(self.CC[list].indx_id) do
+            if pending(id) then return end
+        end
+        return deal(self)
+    end
+end
+
+function Patch()
+    ui_inventory.UIInventory.Update = box_window_update
+    actor_menu_inventory.CUIActorMenu_OnMode_DeadBodySearch = dead_body_mode
+
+    if IIsHost() then
+        ui_mutant_loot.SendScriptCallback = mutant_loot_callback
+        release_body_manager.Crelease_body.clear = clear
+        return
+    end
+    ui_inventory.UIInventory.Reset = window_reset
+    ui_inventory.UIInventory.LMode_RefreshInventories = loot_refresh
+    ui_inventory.UIInventory.ParseInventory = parse
+    ui_inventory.UIInventory.ParseInventory_Companion = parse_companion
+    ui_inventory.UIInventory.TMode_Sell = settled_deal(OLD_sell, "actor_trade")
+    ui_inventory.UIInventory.TMode_Buy = settled_deal(OLD_buy, "npc_trade")
+    ui_mutant_loot.start = start
+    ui_mutant_loot.UIMutantLoot.FillList = fill_list
+    ui_mutant_loot.UIMutantLoot.Loot = take
+    ui_mutant_loot.UIMutantLoot.SetMutantState = close_state
+end
+
+-- ENGINE
+
+-- the engine calls this on a peer once a script has asked the host to move an item between two inventories
+function ItemRequested(id, from, to)
+    local window = ui_inventory.GUI
+    if window and window:IsShown() and (window.mode == "loot" or window.mode == "trade") then
+        requested[id] = { from = from, to = to }
+        changed_box = true
+    end
+end
+
+-- the engine calls this when an item enters or leaves a box, also when another player moved it
+function BoxChanged(id)
+    local window = ui_inventory.GUI
+    if window and window.mode == "loot" and window.npc_id == id then changed_box = true end
+    SendScriptCallback("coop_box_changed", id)
+end

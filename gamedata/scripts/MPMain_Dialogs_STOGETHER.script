@@ -1,0 +1,90 @@
+-- Co-op speakers for forced conversations, tasks and the PDA.
+
+local INTRO_RANGE = 3
+local OLD_force_talk = xr_effects.force_talk
+local OLD_update_faction_info = dialogs_lostzone.update_lttz_faction_info
+local OLD_actor_menu_mode = pda.actor_menu_mode
+local OLD_get_speaker = get_speaker
+
+local function force_talk(_, npc, p)
+    if npc:is_talking() or not npc:alive() or device().precache_frame >= 1 then return end
+
+    local anchor = MPMain_Sim_STOGETHER.FollowAnchorForNpc(npc:id())
+    local position = npc:position()
+    local target, nearest
+    for id, player in pairs(CoopManager:Players()) do
+        local distance = player:position():distance_to(position)
+        if distance <= INTRO_RANGE and player:alive() and not player:is_talking() and not CoopManager:is_downed(id) then
+            if id == anchor then
+                target = player
+                break
+            end
+            if not nearest or distance < nearest then
+                target, nearest = player, distance
+            end
+        end
+    end
+    if target then
+        MPMain_Sim_STOGETHER.SetFollowAnchorForNpc(npc:id(), target:id(), true)
+        return IRunAs(target, npc, OLD_force_talk, target, npc, p)
+    end
+end
+
+function OnForceTalk(t)
+    local npc = level.object_by_id(t.npc)
+    if npc and npc:alive() and not db.actor:is_talking() then
+        db.actor:run_talk_dialog(npc, t.allow_break)
+    end
+end
+
+function OnRemoteTalk(actor_id, npc_id, disable_break)
+    IRpcToActor(level.object_by_id(actor_id), "MPMain_Dialogs_STOGETHER", "OnForceTalk", ISerialize({ npc = npc_id, allow_break = disable_break }))
+end
+
+local function actor_menu_mode(mode, npc_id)
+    if not npc_id then return OLD_actor_menu_mode(mode) end
+    SetEvent("used_npc_id", npc_id)
+    if mode ~= 10 then return OLD_actor_menu_mode(mode) end
+
+    pda.dialog_closed = false
+    local theme = xr_sound.sound_table[npc_id]
+    if theme and theme.reset then theme:reset(npc_id) end
+    local data = alife_storage_manager.get_state()
+    data.actor_contacts = data.actor_contacts or {}
+    data.actor_contacts[npc_id] = true
+    Register_UI("Dialog")
+end
+
+local function update_faction_info(old_faction, new_faction)
+    local faction = dialogs_lostzone.lttz_faction_infos[new_faction]
+    if faction and faction.info then return OLD_update_faction_info(old_faction, new_faction) end
+end
+
+local function dialog_speaker(safe, all)
+    local id = MPMain_STOGETHER.dialog_npc_id
+    if id then return level.object_by_id(id) end
+    local npc = db.actor and db.actor:get_talking_npc()
+    if npc or safe or all then return npc end
+    return OLD_get_speaker()
+end
+
+-- stock tells the player from the other speaker by id > 0, and a peer's actor has one: hand the function the NPC alone
+local function npc_only(module, name)
+    local original = module[name]
+    module[name] = function(a, b)
+        local npc = IsPlayer(a:id()) and b or a
+        return original(npc, npc)
+    end
+end
+
+function Patch()
+    npc_only(axr_companions, "start_trade")
+    npc_only(axr_companions, "is_assigned_companion")
+    npc_only(tasks_defense, "barrier_defense_monolith_start")
+    npc_only(tasks_defense, "barrier_defense_zombie_start")
+    pda.actor_menu_mode = actor_menu_mode
+    _G.get_speaker = dialog_speaker
+    mob_trade.GetTalkingNpc = dialog_speaker
+    dialogs_lostzone.update_lttz_faction_info = update_faction_info
+    if IIsHost() then xr_effects.force_talk = force_talk end
+end

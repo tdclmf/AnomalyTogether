@@ -1,0 +1,234 @@
+-- Dotmarks: its prompts and marks are the player's own; the actions that make or remove world things (batteries, ammo, stashes, mines) are run by the host as the player, from the thing the player stands at.
+
+local ACTIONS = { "unpack_batteries", "deploy_backpack", "remove_placed_backpack", "replace_invitem_with_bomb" }
+
+local OLD_consume = ui_hud_dotmarks and ui_hud_dotmarks.do_consume_action
+local OLD_press_use_key = ui_hud_dotmarks and ui_hud_dotmarks.press_use_key
+local OLD_force_take = ui_hud_dotmarks and ui_hud_dotmarks.force_actor_to_take
+local OLD_is_stalker = ui_hud_dotmarks and ui_hud_dotmarks.cfg.is_item.Stalkers
+local OLD_plant_ied = ui_hud_dotmarks and ui_hud_dotmarks.replace_invitem_with_bomb
+local OLD_secondary = ui_hud_dotmarks and ui_hud_dotmarks.handle_secondary_interact
+local OLD_remove_bomb = ui_hud_dotmarks and ui_hud_dotmarks.remove_bomb
+local eat_on_arrival = {} -- peer: item id -> manual_use, the items taken from the ground to be used once they are in the pack
+
+-- releasing use with no mark targeted makes the provider press use again: in a vehicle that second press is the way out
+local function press_use_key(hold_time)
+    if db.actor:get_current_holder() then return end
+    return OLD_press_use_key(hold_time)
+end
+
+-- holding use on a downed player (the revive) runs the provider's secondary action on the crosshair target, which has no mark (below) and which its handler reads
+local function handle_secondary_interact(id)
+    if not ui_hud_dotmarks.get_mark(id) then return end
+    return OLD_secondary(id)
+end
+
+-- HOST
+
+function OnAction(data)
+    if not IIsHost() then return end
+    if not level.object_by_id(data.id) then return end
+    IRunAs(CoopManager:RpcSender(), nil, ui_hud_dotmarks[data.name], data.id, data.a, data.b)
+end
+
+function OnDisarm(data)
+    if not IIsHost() then return end
+    local mine = level.object_by_id(data.id)
+    if not mine then return end
+    IRunAs(CoopManager:RpcSender(), nil, ui_hud_dotmarks.remove_bomb, { id = data.id, is_disarmable = true, inv_section = data.section, name = mine:name() })
+end
+
+-- the provider removes a charge after a delay, by which another player may have taken it
+local function remove_standing_bomb(mark)
+    if not level.object_by_id(mark.id) then return true end
+    return OLD_remove_bomb(mark)
+end
+
+-- an improvised mine is planted the provider's own way; its record goes out like a stock mine's
+local function plant_ied(...)
+    OLD_plant_ied(...)
+    MPMain_Mines_STOGETHER.PublishMines()
+end
+
+-- the provider marks a planted mine on the map of whoever runs it, which is the player it runs as
+local function map_add_object_spot_ser(id, spot, text)
+    if spot == "treasure" then return level.map_add_object_spot_ser(id, spot, text) end
+    IRpcToActor(db.actor, "at_dotmarks_patch", "OnSpot", ISerialize({ id = id, spot = spot, text = text }))
+end
+
+-- a wounded npc's state and the medkit it is given are the host's
+function OnHeal(data)
+    if not IIsHost() then return end
+    local npc = level.object_by_id(data.id)
+    if not npc then return end
+    alife_create_item("medkit_script", npc)
+    xr_wounded.unlock_medkit(npc)
+end
+
+function OnTakeAll(data)
+    if not IIsHost() then return end
+    local box = level.object_by_id(data.id)
+    if not box then return end
+    local actor = CoopManager:RpcSender()
+    local spawns_loot = IsStalker(box) or treasure_manager.caches[data.id] == true
+    if IsStalker(box) then MPMain_Loot_STOGETHER.OnCorpseLootRequest(data)
+    elseif IsInvbox(box) then MPMain_Loot_STOGETHER.OnTreasureLootRequest(data) end
+    -- a player's backpack is removed right after this request, so what it holds is moved now
+    if not spawns_loot then return IRunAs(actor, nil, ui_hud_dotmarks.take_all_from_box, data.id, nil, true) end
+    local sender = actor:id()
+    -- the items just created enter the box only when their spawn is processed, a moment after this call
+    CreateTimeEvent("at_dotmarks_patch", "take_all_" .. data.id, 0.5, function()
+        local player = CoopManager:Players()[sender]
+        if player then IRunAs(player, nil, ui_hud_dotmarks.take_all_from_box, data.id, nil, true) end
+        return true
+    end)
+end
+
+-- PEER
+
+function OnSpot(data)
+    level.map_add_object_spot_ser(data.id, data.spot, data.text)
+end
+
+local function request(name)
+    return function(id, a, b)
+        OnICustomScriptAction("at_dotmarks_patch", "OnAction", ISerialize({ name = name, id = id, a = a, b = b }), true, 0)
+        return true
+    end
+end
+
+-- the provider empties the mark's magazine count and picks the prompt that follows (the field strip, or none) once the weapon is unloaded
+local function unload_and_take_ammo(id)
+    OnICustomScriptAction("at_dotmarks_patch", "OnAction", ISerialize({ name = "unload_and_take_ammo", id = id }), true, 0)
+    local mark = ui_hud_dotmarks.get_mark(id)
+    if mark then
+        mark.ammo_count = 0
+        ui_hud_dotmarks.set_secondary_action(mark)
+    end
+    return true
+end
+
+-- the host's actor is ID 0, which the provider takes for the local player and never marks; on a peer it is another player
+local function valid_id(id)
+    return utils_catspaw_common.valid_id(id) or id == 0 and CoopManager:Players()[0] ~= nil
+end
+
+local function remove_bomb(mark)
+    OnICustomScriptAction("at_dotmarks_patch", "OnDisarm", ISerialize({ id = mark.id, section = mark.inv_section }), true, 0)
+    return true
+end
+
+-- the provider's prompt names the cheapest aid the player holds and only checks it is there; healing uses it up, and the host puts the medkit into the npc
+local function create_item(section, owner, ...)
+    if section ~= "medkit_script" then return alife_create_item(section, owner, ...) end
+    local aid = ui_hud_dotmarks.cheapest_medical_help_owned(db.actor)
+    local medkit = aid and db.actor:object(aid)
+    if medkit and utils_item.discharge(medkit) > 0 then medkit:net_sync() end
+    if IIsHost() then return alife_create_item(section, owner, ...) end
+    OnICustomScriptAction("at_dotmarks_patch", "OnHeal", ISerialize({ id = owner:id() }), true, 0)
+end
+
+-- a body or stash nobody opened has no loot here yet: the host makes it and moves it to this player
+local function take_all_from_box(id, mark, skip_anim_check)
+    if not skip_anim_check and ui_hud_dotmarks.try_init_search_anim(id, mark, take_all_from_box) then return true end
+    if dotmarks_main.is_body_claimed(id) then return true end
+    OnICustomScriptAction("at_dotmarks_patch", "OnTakeAll", ISerialize({ id = id }), true, 0)
+    mark = mark or ui_hud_dotmarks.get_mark(id)
+    if mark then
+        mark.has_items = false
+        mark.refresh_container_now = true
+    end
+    utils_obj.play_sound("interface\\items\\inv_items_take_all")
+    return true
+end
+
+-- the take is an answer from the host, and the provider's short wait can end before it comes: the engine refuses an item not yet in the pack
+local function do_consume_action(id, manual_use)
+    local item = level.object_by_id(id)
+    if item and not item:parent() then
+        eat_on_arrival[id] = manual_use == true
+        return true
+    end
+    return OLD_consume(id, manual_use)
+end
+
+local function actor_on_item_take(item)
+    local manual_use = eat_on_arrival[item:id()]
+    if manual_use == nil then return end
+    eat_on_arrival[item:id()] = nil
+    OLD_consume(item:id(), manual_use)
+end
+
+-- the provider follows only the moves of its own window: a box another player filled or emptied is listed again from the box itself
+local function coop_box_changed(id)
+    local invbox = ui_hud_dotmarks.cfg.invboxes[id]
+    if invbox then invbox.items = nil end
+    local mark = ui_hud_dotmarks.get_mark(id)
+    if mark then mark.refresh_container_now, mark.update_weight_now = true, true end
+end
+
+-- DotMarks owns a second pickup implementation, outside the glowstick mod's namespace.
+-- Keep its screen-space and lit-stick checks, then use the same authoritative pickup.
+local function take_glowstick(id)
+    local object = id and level.object_by_id(id)
+    if not object or object:section() ~= "lights_glowstick" then return end
+    local pos = game.world2ui(object:position())
+    if pos.x < 350 or pos.x > 750 or pos.y < 250 or pos.y > 500 then return end
+    if not object:get_hanging_lamp():is_on() then return end
+    return at_glowstick_patch.RequestTake(id)
+end
+
+-- a thrown glowstick is a lamp, not an inventory item: the take step of take-and-use must not reach the pickup animation's take_item
+local function force_actor_to_take(id, skip_anim)
+    local object = id and level.object_by_id(id)
+    if object and object:section() == "lights_glowstick" then
+        return ui_hud_dotmarks.take_glowstick(id)
+    end
+    return OLD_force_take(id, skip_anim)
+end
+
+-- the provider takes the use key on a charge for a pickup of a physics object, and its mark has no pickup functor:
+-- the press ended in nothing, so the disarm is that functor
+local function marker_init(_, mark)
+    if mark.is_disarmable then
+        mark.func_pickup = function() ui_hud_dotmarks.disarm_ied(mark.id, mark) end
+    end
+end
+
+function Patch()
+    if not ui_hud_dotmarks or not utils_catspaw_hudmarks or not utils_catspaw_text then return end
+    RegisterScriptCallback("dotmarks_on_marker_init", marker_init)
+    ui_hud_dotmarks.force_actor_to_take = force_actor_to_take
+    ui_hud_dotmarks.press_use_key = press_use_key
+    ui_hud_dotmarks.handle_secondary_interact = handle_secondary_interact
+    ui_hud_dotmarks.alife_create_item = create_item
+    -- another player is not someone to speak to: no mark at all, so no dot and no "speak" prompt
+    ui_hud_dotmarks.cfg.is_item.Stalkers = function(obj, ...)
+        return not IsPlayer(obj:id()) and OLD_is_stalker(obj, ...)
+    end
+    RegisterScriptCallback("coop_box_changed", coop_box_changed)
+    -- a body is no box to the engine: its items come and go as the owner's
+    RegisterScriptCallback("npc_on_item_take", function(npc) coop_box_changed(npc:id()) end)
+    RegisterScriptCallback("npc_on_item_drop", function(npc) coop_box_changed(npc:id()) end)
+    if IIsHost() then
+        ui_hud_dotmarks.replace_invitem_with_bomb = plant_ied
+        ui_hud_dotmarks.remove_bomb = remove_standing_bomb
+        ui_hud_dotmarks.level = setmetatable({ map_add_object_spot_ser = map_add_object_spot_ser }, { __index = level })
+        return
+    end
+    for _, name in ipairs(ACTIONS) do
+        ui_hud_dotmarks[name] = request(name)
+    end
+    ui_hud_dotmarks.unload_and_take_ammo = unload_and_take_ammo
+    ui_hud_dotmarks.remove_bomb = remove_bomb
+    ui_hud_dotmarks.take_all_from_box = take_all_from_box
+    ui_hud_dotmarks.do_consume_action = do_consume_action
+    RegisterScriptCallback("actor_on_item_take", actor_on_item_take)
+    RegisterScriptCallback("actor_on_net_destroy", function() eat_on_arrival = {} end)
+    if zz_glowstick_mcm then ui_hud_dotmarks.take_glowstick = take_glowstick end
+    -- the scan reads valid_id from its own module before dotmarks_main and utils_catspaw_common; the marker manager and the
+    -- name lookup hold their own copy (unlocalizer_dotmarks), and a marker the manager refuses is a nil mark to the scan
+    ui_hud_dotmarks.valid_id = valid_id
+    utils_catspaw_hudmarks.valid_id = valid_id
+    utils_catspaw_text.valid_id = valid_id
+end

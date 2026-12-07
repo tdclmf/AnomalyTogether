@@ -1,0 +1,113 @@
+-- Fair Fast Travel: it changes level through ChangeLevel and advances the clock itself; in co-op a level change is the party's group transfer and the clock is the host's.
+
+local travel -- the cross-level trip in progress; fare and wear are charged when the party leaves, because until then it can still cancel
+local OLD_SendScriptCallback = SendScriptCallback
+
+-- the party's gate is asked from the machine of the player who travels, and he is the one the fare and the wear are charged to
+function OnTrip(data)
+    MPMain_Travel_STOGETHER.request(vector():set(data.x, data.y, data.z), data.lvid, data.gvid, VEC_Z)
+    travel = data
+end
+
+-- runs after every other listener of the stock callbacks, so it sees the final ret_value
+local function trip_event(name, trip)
+    if name == "on_try_fast_travel" then
+        if travel then trip.ret_value = false end
+        return
+    end
+    if not trip.ret_value then return end
+    -- game time belongs to the host
+    trip.notime = true
+    local destination = alife():level_name(game_graph():vertex(trip.dest.m_game_vertex_id):level_id())
+    if destination == level.name() then return end
+    trip.ret_value = false
+    local data = {
+        tt = trip.tt, dist = trip.dist, gvid = trip.dest.m_game_vertex_id, lvid = trip.dest.m_level_vertex_id,
+        x = trip.dpos.x, y = trip.dpos.y, z = trip.dpos.z,
+        cost = (not trip.paid and game_fast_travel.travel_cost_coef(trip.tt) > 0) and trip.cost or 0,
+        gear_damage = trip.cfg[trip.maploc].gear_dmg or 0,
+    }
+    -- a guide's dialog is run here by the host as the player who talks to him: the trip is that player's, not the host's
+    if IIsHost() then IRpcToActor(db.actor, "at_fair_fast_travel_patch", "OnTrip", ISerialize(data))
+    else OnTrip(data) end
+end
+
+-- the fare, cooldown and gear wear are charged to the player who asked once the party leaves
+local function coop_level_changing()
+    if not travel then return end
+    local trip = travel
+    travel = nil
+    if trip.cost > 0 then game_fast_travel.charge_for_travel(trip.cost, true) end
+    if game_fast_travel.travel_cooldown_enabled(trip.tt) then game_fast_travel.update_travel_cooldown(trip.tt) end
+    game_fast_travel.damage_gear_condition(trip.dist, trip.gear_damage)
+end
+
+-- the trip lapses when the party's gate no longer holds it, and is withdrawn when the player can no longer pay
+local function actor_on_update()
+    if not travel then return end
+    local state = level.coop_transfer_state(travel.gvid, travel.lvid, vector():set(travel.x, travel.y, travel.z))
+    if state == 0 then
+        travel = nil
+    elseif state ~= 2 and db.actor:money() < travel.cost then
+        level.coop_transfer_cancel()
+        travel = nil
+    end
+end
+
+-- a smart terrain updates once for the player nearest to it but sends its callback as the host: the discovery text and the mark are the nearest player's.
+-- The smart updates every tick, so the player is swapped in only when the stock call has a mark to put up; its list of travel points is the host's faction's
+local function actor_on_interaction(kind, smart, name)
+    if kind ~= "smarts" or game_fast_travel.basecfg["ft"].state ~= 1 or not game_fast_travel.tsmarts[name] then return end
+    if level.map_has_object_spot(smart.id, "fast_travel") ~= 0 then return end
+    IRunAsPlayer(CoopManager:nearest_player_obj(smart.position), game_fast_travel.actor_on_interaction, kind, smart, name)
+end
+
+-- the stock call moves every companion squad to db.actor: the squads the traveller leads are the ones it sees
+function BringCompanions(data)
+    IRunAs(CoopManager:RpcSender(), nil, game_fast_travel.bring_companions_to_actor, data.forced)
+end
+
+function Patch()
+    if not rawget(game_fast_travel, "bring_companions_to_actor") then return end
+    -- a shadow of the global: the provider sends its callbacks through it, and ours must see the final answer
+    game_fast_travel.SendScriptCallback = function(name, trip, ...)
+        OLD_SendScriptCallback(name, trip, ...)
+        if name == "on_try_fast_travel" or name == "on_before_fast_travel" then
+            trip_event(name, trip)
+        end
+    end
+    -- a same-level trip never reaches the stock level change; the player moves himself
+    game_fast_travel.ChangeLevel = function(pos)
+        MPMain_Travel_STOGETHER.teleport(pos)
+    end
+    -- companions are host ALife squads: the provider reads the squads of db.actor (the traveller on the host) from this shadow
+    game_fast_travel.axr_companions = setmetatable({}, { __index = function(_, key)
+        if key ~= "companion_squads" then return axr_companions[key] end
+        local own = {}
+        for id, squad in pairs(axr_companions.companion_squads) do
+            if (MPMain_Sim_STOGETHER.FollowAnchor(id) or 0) == db.actor:id() then own[id] = squad end
+        end
+        return own
+    end })
+    RegisterScriptCallback("coop_level_changing", coop_level_changing)
+    RegisterScriptCallback("actor_on_update", actor_on_update)
+    if IIsHost() then
+        UnregisterScriptCallback("actor_on_interaction", game_fast_travel.actor_on_interaction)
+        RegisterScriptCallback("actor_on_interaction", actor_on_interaction)
+        return
+    end
+    -- a peer decides by its own trip and settings whether they go, and asks
+    game_fast_travel.bring_companions_to_actor = function(forced)
+        if forced or game_fast_travel.companions_travel_with_actor() then
+            OnICustomScriptAction("at_fair_fast_travel_patch", "BringCompanions", ISerialize({ forced = true }), true, 0)
+        end
+        return true
+    end
+    -- the restrictor zones are shared ALife objects: the host spawns them
+    game_fast_travel.spawn_fast_travel_zones = NOP
+    -- the travel marks are the host's (coop_map_spots.ltx): a peer's redraw by its own faction and options would take them off, so it only reads the list of its faction's travel points, which the map menu and the new point check use
+    game_fast_travel.update_travel_markers = function()
+        if not db.actor then return end
+        game_fast_travel.tsmarts = utils_data.collect_section(ini_file("plugins\\faction_quick_travel.ltx"), character_community(db.actor):sub(7), true)
+    end
+end

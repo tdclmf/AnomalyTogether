@@ -1,0 +1,74 @@
+<w>
+	<at_money x="312" y="234" width="400" height="300" stretch="1">
+		<frame_base x="0" y="0" width="400" height="300" stretch="1">
+			<texture r="0" g="0" b="0" a="150">ui_icons_PDA_tooltips</texture>
+		</frame_base>
+
+		<caption x="0" y="12" width="400" height="26" stretch="1">
+			<text r="235" g="200" b="120" font="graffiti19" align="c" vert_align="c">st_at_money_title</text>
+		</caption>
+
+		<balance x="0" y="42" width="400" height="18" stretch="1">
+			<text complex_mode="0" r="215" g="215" b="215" font="letterica16" align="c" vert_align="c"/>
+		</balance>
+
+		<frame_list x="24" y="66" width="352" height="136" stretch="1">
+			<texture r="150" g="150" b="150">ui_icons_PDA_tooltips</texture>
+		</frame_list>
+
+		<players x="28" y="70" width="344" height="128" item_height="20" can_select="1">
+			<font font="letterica16" r="220" g="220" b="220"/>
+		</players>
+
+		<amount_label x="24" y="212" width="130" height="20" stretch="1">
+			<text r="215" g="215" b="215" font="letterica16" align="l" vert_align="c">st_at_money_amount</text>
+		</amount_label>
+
+		<amount x="156" y="210" width="220" height="24" max_symb_count="9" num_only="1">
+			<text x="5" font="letterica16" r="235" g="235" b="235" vert_align="c" align="l"/>
+			<texture>ui_inGame2_edit_box_2</texture>
+		</amount>
+
+		<btn_send x="56" y="246" width="132" height="34" stretch="1">
+			<text vert_align="c" align="c" font="letterica16">st_at_money_send</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_send>
+
+		<btn_cancel x="212" y="246" width="132" height="34" stretch="1">
+			<text vert_align="c" align="c" font="letterica16">st_at_money_cancel</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_cancel>
+	</at_money>
+	<at_stack x="312" y="284" width="400" height="200" stretch="1">
+		<frame_base x="0" y="0" width="400" height="200" stretch="1">
+			<texture r="0" g="0" b="0" a="150">ui_icons_PDA_tooltips</texture>
+		</frame_base>
+
+		<caption x="0" y="12" width="400" height="26" stretch="1">
+			<text r="235" g="200" b="120" font="graffiti19" align="c" vert_align="c">st_at_stack_title</text>
+		</caption>
+
+		<stack x="0" y="46" width="400" height="36" stretch="1">
+			<text complex_mode="1" r="215" g="215" b="215" font="letterica16" align="c" vert_align="c"/>
+		</stack>
+
+		<amount_label x="24" y="102" width="130" height="20" stretch="1">
+			<text r="215" g="215" b="215" font="letterica16" align="l" vert_align="c">st_at_stack_amount</text>
+		</amount_label>
+
+		<amount x="156" y="100" width="220" height="24" max_symb_count="4" num_only="1">
+			<text x="5" font="letterica16" r="235" g="235" b="235" vert_align="c" align="l"/>
+			<texture>ui_inGame2_edit_box_2</texture>
+		</amount>
+
+		<btn_send x="56" y="146" width="132" height="34" stretch="1">
+			<text vert_align="c" align="c" font="letterica16">st_at_money_send</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_send>
+
+		<btn_cancel x="212" y="146" width="132" height="34" stretch="1">
+			<text vert_align="c" align="c" font="letterica16">st_at_money_cancel</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_cancel>
+	</at_stack>
+</w>

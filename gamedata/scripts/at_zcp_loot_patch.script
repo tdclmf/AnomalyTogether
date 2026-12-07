@@ -1,0 +1,36 @@
+-- at_zcp_loot_patch: ZCP loot (smr_loot): a box a player opens may get a roll of repair kits, ammo, meds, etc.; the host rolls it for the player who opened it, once per box, and the news and sound reach that player.
+
+local OLD_try_spawn = smr_loot and smr_loot.try_spawn
+
+-- HOST
+
+-- the roll of one player's opening must not repeat for the next player, or for the host's own callback, which knows only the boxes it opened itself
+local function try_spawn(box)
+    if IsInvbox(box) then
+        if se_load_var(box:id(), box:name(), "zcp_looted") then return end
+        se_save_var(box:id(), box:name(), "zcp_looted", true)
+    end
+    OLD_try_spawn(box)
+end
+
+function OnBoxUse(data)
+    if not IIsHost() then return end
+    local box = level.object_by_id(data.id)
+    local player_stashes = alife_storage_manager.get_state().player_created_stashes
+    if not box or player_stashes and player_stashes[data.id] then return end
+    IRunAs(CoopManager:RpcSender(), box, smr_loot.try_spawn, box)
+end
+
+-- PEER
+
+-- the provider's own box and body callbacks run here too: a body is the host's roll, a box asks for it
+local function request_roll(box)
+    if IsInvbox(box) then
+        OnICustomScriptAction("at_zcp_loot_patch", "OnBoxUse", ISerialize({ id = box:id() }), true, 0)
+    end
+end
+
+function Patch()
+    if not smr_loot then return end
+    smr_loot.try_spawn = IIsHost() and try_spawn or request_roll
+end

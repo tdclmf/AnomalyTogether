@@ -1,0 +1,20 @@
+function on_xml_read()
+    RegisterScriptCallback("on_xml_read", function(xml_file_name, xml_obj)
+        if xml_file_name == "ui\\map_spots.xml" or xml_file_name == "ui\\map_spots_16.xml" then
+            xml_obj:insertFromXMLString([[
+                <world_markers_personal_location>
+                    <level_map spot="world_markers_personal_map_spot"/>
+                </world_markers_personal_location>
+                <world_markers_personal_map_spot x="0" y="0" width="20" height="20" stretch="1" alignment="c" location_level="5" scale="1" scale_min="1" scale_max="1">
+                    <texture a="255">world_markers\world_markers_marker_personal</texture>
+                </world_markers_personal_map_spot>
+                <world_markers_team_location>
+                    <level_map spot="world_markers_team_map_spot"/>
+                </world_markers_team_location>
+                <world_markers_team_map_spot x="0" y="0" width="20" height="20" stretch="1" alignment="c" location_level="5" scale="1" scale_min="1" scale_max="1">
+                    <texture a="255">world_markers\world_markers_marker_team</texture>
+                </world_markers_team_map_spot>
+            ]])
+        end
+    end)
+end

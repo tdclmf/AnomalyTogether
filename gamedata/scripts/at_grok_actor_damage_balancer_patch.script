@@ -1,0 +1,39 @@
+-- Grok's damage balancer: a shot the armor stops is a spark at the victim for every player, and a psy hit waits for an immune player.
+
+local OLD_psi_damage = grok_actor_damage_balancer and grok_actor_damage_balancer.psi_damage
+
+local function armor_spark(data)
+    local player = CoopManager:Players()[data.id]
+    if not player then return end
+    local fx = particles_object("hit_fx\\hit_metal_0" .. math.random(0, 3))
+    fx:set_direction(vector():set(-data.dx, data.dy, -data.dz))
+    fx:play_at_pos(player:bone_position(data.bone))
+end
+
+-- a peer's victim tells the host, which relays it to everyone else
+function OnArmorBlocked(data)
+    if data.id == db.actor:id() then return end
+    armor_spark(data)
+    if IIsHost() then
+        OnICustomScriptAction("at_grok_actor_damage_balancer_patch", "OnArmorBlocked", ISerialize(data), false, 0)
+    end
+end
+
+-- registered after the balancer, so no_pen is already settled for this hit
+local function actor_on_before_hit(shot)
+    if grok_actor_damage_balancer.no_pen ~= 1 or shot.type ~= hit.fire_wound then return end
+    local direction = shot.direction
+    local data = { id = db.actor:id(), bone = grok_actor_damage_balancer.headshot == 1 and "bip01_head" or "bip01_spine1", dx = direction.x, dy = direction.y, dz = direction.z }
+    armor_spark(data)
+    OnICustomScriptAction("at_grok_actor_damage_balancer_patch", "OnArmorBlocked", ISerialize(data), not IIsHost(), 0)
+end
+
+function Patch()
+    if not grok_actor_damage_balancer then return end
+    RegisterScriptCallback("actor_on_before_hit", actor_on_before_hit)
+    -- the balancer turns every telepathic hit into psy health lost before any hit callback could zero it; an anabiotic taker
+    -- waits the rest of the emission out in the open and would die of it when it ends
+    grok_actor_damage_balancer.psi_damage = function(...)
+        if not level_environment.is_actor_immune() then return OLD_psi_damage(...) end
+    end
+end

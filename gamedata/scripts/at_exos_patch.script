@@ -1,0 +1,68 @@
+-- Exoskeletons: the charge and power supply of a suit is the provider's record of the item, kept by whoever wears it. A peer sends it to the host while the suit is worn, when a bagged suit is changed, when the suit leaves the hands and when the kit is charged.
+
+local EXO = "exo"
+local SYNC_MS = 5000 -- the provider rewrites the charge every 400 ms; the host's copy may lag this much
+local OLD_set_data = item_exo_device and item_exo_device.set_data
+
+local function read(item)
+    return item_exo_device.get_data(item:id())
+end
+
+local function sync(item)
+    local record = item_exo_device.is_exo(item) and read(item)
+    if record then MPMain_Items_STOGETHER.SyncIfChanged(EXO, item, record) end
+end
+
+-- what the host or the previous wearer said is not sent back
+local function write(item, record)
+    -- the provider fills its supply table in actor_on_first_update and set_data drops a supply missing from it; a record can arrive earlier
+    if next(item_exo_device.cache) == nil then item_exo_device.init() end
+    MPMain_Items_STOGETHER.Remember(EXO, item:id(), record)
+    OLD_set_data(item:id(), record)
+end
+
+local next_sync = 0
+
+-- the worn suit is read on a timer: its charge changes every 400 ms
+local function actor_on_update()
+    if time_global() < next_sync then return end
+    next_sync = time_global() + SYNC_MS
+    local suit = db.actor:item_in_slot(7)
+    if suit then sync(suit) end
+end
+
+-- a suit that is not worn changes only when the player fits or charges it
+local function set_data(id, record)
+    OLD_set_data(id, record)
+    local item = level.object_by_id(id)
+    local worn = db.actor:item_in_slot(7)
+    if item and not (worn and worn:id() == id) and item:parent() and item:parent():id() == db.actor:id() then sync(item) end
+end
+
+-- a new Azazel body in an exoskeleton has a power supply in it, charged full
+local KIT_SUPPLY = "exo_power_supply"
+
+local function charge_kit_exos()
+    local default_supply = item_exo_device.cache[KIT_SUPPLY]
+    if not default_supply then return end
+    db.actor:iterate_inventory(function(_, item)
+        if not item_exo_device.is_exo(item) then return end
+        local id = item:id()
+        local data = read(item) or item_exo_device.init_data(id)
+        data.supply = data.supply or dup_table(default_supply)
+        if data.power == data.supply.max then return end
+        data.power = data.supply.max
+        OLD_set_data(id, data)
+        MPMain_Items_STOGETHER.SyncIfChanged(EXO, item, data)
+    end, nil)
+end
+
+function Patch()
+    if not item_exo_device then return end
+    RegisterScriptCallback("coop_kit_worn", charge_kit_exos)
+    MPMain_Items_STOGETHER.Declare(EXO, read, write)
+    if IIsHost() then return end
+    item_exo_device.set_data = set_data
+    RegisterScriptCallback("actor_on_item_drop", sync)
+    RegisterScriptCallback("actor_on_update", actor_on_update)
+end

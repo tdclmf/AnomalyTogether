@@ -1,0 +1,269 @@
+-- MPMain_PeerMarkers_STOGETHER: nameplates over other players, the revive panel with the downed player's own draining bar, the party death notice and news when a player goes down; the stock HUD shows none of them.
+
+local POINTER_PX, CROSS_PX = 20, 44
+local NAME_WIDTH, PANEL_WIDTH = 180, 300
+local PANEL_TOP = 600
+local REVIVE_FILL, BLEED_FILL = GetARGB(255, 222, 208, 160), GetARGB(255, 178, 34, 34)
+local POINTER_MARK, DOWNED_MARK = [[ui\ui_at\ui_nameplate]], [[ui\ui_at\ui_downed]]
+local VOICE_MARK = [[ui\ui_at\ui_voice_speaking]]
+
+local overlay, xml
+local markers = {} -- actor id -> nameplate windows
+local shown = {} -- by player id: what each marker window already shows, so a window is touched only on change; dropped with the windows
+local panel, death = {}, {}
+local point = vector2()
+
+local tr = game.translate_string
+
+local function peer_name(id)
+    local obj = level.object_by_id(id)
+    return obj and obj:character_name() or CoopManager:name(id)
+end
+
+local function create_overlay()
+    xml = CScriptXmlInit()
+    xml:ParseFile("ui_at_party.xml")
+    overlay = CUIWindow()
+    for _, name in ipairs({ "cross", "track", "fill", "keycap" }) do
+        panel[name] = xml:InitStatic("at_revive:" .. name, overlay)
+    end
+    for _, name in ipairs({ "action", "name", "hint", "key" }) do
+        panel[name] = xml:InitTextWnd("at_revive:" .. name, overlay)
+    end
+    for _, name in ipairs({ "title", "body", "timer" }) do
+        death[name] = xml:InitTextWnd("at_death:" .. name, overlay)
+    end
+    get_hud():AddDialogToRender(overlay)
+    -- The dialog holder still draws a visible window when its updates are disabled.
+    overlay:Enable(false)
+end
+
+local function destroy_overlay()
+    if overlay then
+        local hud = get_hud()
+        if hud then
+            hud:RemoveDialogToRender(overlay)
+        end
+        overlay, xml, markers, panel, death, shown = nil, nil, {}, {}, {}, {}
+    end
+end
+
+local function set_wrapped(wnd, text, width)
+    wnd:SetWndSize(point:set(width, wnd:GetHeight()))
+    wnd:SetText(text)
+    wnd:AdjustHeightToText()
+    return wnd:GetHeight()
+end
+
+local function place(wnd, x, y, width, height)
+    if width then
+        wnd:SetWndSize(point:set(width, height))
+    end
+    wnd:SetWndPos(point:set(x, y))
+    wnd:Show(true)
+end
+
+local function set_death(title, body, timer)
+    for i, name in ipairs({ "title", "body", "timer" }) do
+        death[name]:SetText(title and ({ title, body, timer })[i] or "")
+        death[name]:Show(title ~= nil)
+    end
+end
+
+-- NAMEPLATES
+
+local CAR_MARK_HEIGHT = 2.2
+
+local function marker_for(id)
+    if not markers[id] then
+        markers[id] = {
+            icon = xml:InitStatic("at_marker:icon", overlay),
+            name = xml:InitTextWnd("at_marker:name", overlay),
+            distance = xml:InitTextWnd("at_marker:distance", overlay),
+        }
+    end
+    return markers[id]
+end
+
+-- a passenger is hidden inside the car: the mark rides above the car
+local function nameplate_position(obj)
+    local vehicle = obj:get_attached_vehicle()
+    if not vehicle then return obj:nick_position() end
+    local at = vehicle:position()
+    return vector():set(at.x, at.y + CAR_MARK_HEIGHT, at.z)
+end
+
+local function update_markers()
+    -- squares render stretched on 1024x768; shrink the width to compensate
+    local k = device().height / device().width * 1024 / 768
+    for _, m in pairs(markers) do
+        for _, wnd in pairs(m) do
+            wnd:Show(false)
+        end
+    end
+    local mode = ui_options.get("anomaly_together/at_game/nameplates")
+    if mode == "off" or Check_UI() then
+        return
+    end
+
+    for id, obj in pairs(CoopManager:Players()) do
+        local position = id ~= db.actor:id() and not CoopManager:is_spectator(id) and nameplate_position(obj)
+        local screen = position and game.world2ui(position, false, false)
+        if screen and screen.x ~= -9999 and screen.y ~= 0 then
+            local m, downed = marker_for(id), CoopManager:is_downed(id)
+            local s = shown[id] or {}
+            shown[id] = s
+            local size = downed and CROSS_PX or POINTER_PX
+            -- InitTexture reloads the texture: only when the state changed
+            local texture = downed and DOWNED_MARK or CoopManager:is_speaking(id) and VOICE_MARK or POINTER_MARK
+            if s.texture ~= texture then
+                s.texture = texture
+                m.icon:InitTexture(texture)
+            end
+            place(m.icon, screen.x - size * k / 2, screen.y - size / 2, size * k, size)
+
+            local y = screen.y - CROSS_PX / 4 - 14
+            local meters = math.floor(obj:position():distance_to(db.actor:position()) + 0.5)
+            if s.meters ~= meters then
+                s.meters = meters
+                m.distance:SetText(string.format("%d m", meters))
+            end
+            place(m.distance, screen.x - m.distance:GetWidth() / 2, y)
+            if mode ~= "no_names" then
+                local width = NAME_WIDTH * k
+                local name = obj:character_name()
+                if s.name_text ~= name or s.name_width ~= width then
+                    s.name_text, s.name_width = name, width
+                    s.name_height = set_wrapped(m.name, name, width)
+                end
+                place(m.name, screen.x - width / 2, y - s.name_height)
+            end
+        end
+    end
+end
+
+-- REVIVE PANEL
+
+local function use_key_name()
+    local name = dik_to_keyname(bind_to_dik(key_bindings.kUSE), true)
+    return name ~= "" and name ~= "<!!!>" and name or "F"
+end
+
+local function show_panel(action, name, progress, fill, hold)
+    for _, wnd in pairs(panel) do
+        wnd:Show(false)
+    end
+    if not action then
+        return
+    end
+    local k = device().height / device().width * 1024 / 768
+
+    panel.action:SetText(action)
+    panel.action:AdjustWidthToText()
+    local x = 512 - (20 * k + panel.action:GetWidth()) / 2
+    place(panel.cross, x - 7 * k, PANEL_TOP - 6, 28 * k, 28)
+    place(panel.action, x + 20 * k, PANEL_TOP)
+
+    local width = PANEL_WIDTH * k
+    local y = PANEL_TOP + 22
+    if name then
+        local height = set_wrapped(panel.name, name, width)
+        place(panel.name, 512 - width / 2, y)
+        y = y + height + 10
+    end
+
+    if progress then
+        place(panel.track, 512 - width / 2, y, width, 5)
+        panel.fill:SetTextureColor(fill)
+        place(panel.fill, 512 - width / 2, y, width * progress, 5)
+        y = y + 15
+    end
+
+    if not hold then
+        return
+    end
+    panel.hint:SetText(tr("st_at_hold"))
+    panel.hint:AdjustWidthToText()
+    panel.key:SetText(use_key_name())
+    panel.key:AdjustWidthToText()
+    local cap = panel.key:GetWidth() + 12 * k
+    x = 512 - (panel.hint:GetWidth() + 7 * k + cap) / 2
+    place(panel.hint, x, y)
+    x = x + panel.hint:GetWidth() + 7 * k
+    place(panel.keycap, x, y - 2, cap, 20)
+    place(panel.key, x + 6 * k, y)
+end
+
+local function update_panel()
+    local me = db.actor:id()
+    if CoopManager:is_downed(me) then
+        local left = 1 - CoopManager:downed_secs(me) / CoopManager:autorevive_secs()
+        show_panel(tr("st_at_downed_self"), nil, math.max(0, left), BLEED_FILL)
+        return
+    end
+
+    local progress = CoopManager:revive_progress()
+    if progress >= 0 then
+        show_panel(tr("st_at_reviving"), peer_name(CoopManager:revive_target()), progress, REVIVE_FILL, true)
+        return
+    end
+
+    local near = CoopManager:revive_candidate()
+    if near ~= 65535 then
+        local supplied = CoopManager:revive_supplied()
+        show_panel(tr(supplied and "st_at_revive_action" or "st_at_revive_no_medkit"), peer_name(near), nil, nil, supplied)
+    else
+        show_panel()
+    end
+end
+
+-- true while the whole-party death countdown replaces the panel
+local function update_death()
+    local left = CoopManager:death_sequence_secs()
+    if left < 0 then
+        set_death()
+        return false
+    end
+
+    local name = peer_name(CoopManager:death_sequence_actor())
+    local title, body = string.format(tr("st_at_died"), name), tr("st_at_died_body")
+    if CoopManager:death_sequence_all_down() then
+        title, body = tr("st_at_wipe"), tr("st_at_wipe_body")
+    elseif name == "" then
+        title = tr("st_at_left")
+    end
+    set_death(title, body, string.format(tr("st_at_reload_in"), math.ceil(left)))
+    return true
+end
+
+function UpdateHUD()
+    if not (level.present() and db.actor) then
+        destroy_overlay()
+        return
+    end
+    if main_menu.get_main_menu():IsActive() then
+        return
+    end
+
+    if not overlay then
+        create_overlay()
+    end
+    update_markers()
+    if update_death() then
+        show_panel()
+    else
+        update_panel()
+    end
+end
+
+local function on_player_downed(id)
+    if id ~= db.actor:id() then
+        news_manager.send_tip(db.actor, string.format(tr("st_at_news_downed"), peer_name(id)), nil, nil, 6000)
+    end
+end
+
+function Patch()
+    RegisterScriptCallback("coop_player_downed", on_player_downed)
+    RegisterScriptCallback("actor_on_net_destroy", destroy_overlay)
+    RegisterScriptCallback("on_screen_resolution_changed", destroy_overlay)
+end

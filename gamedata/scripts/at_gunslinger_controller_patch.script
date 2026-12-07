@@ -1,0 +1,60 @@
+-- Gunslinger Controller: the aura and the forced shot run on the player's own machine, but only the host knows which controller has an enemy, so it tells each player whether one is on them.
+
+local under = {} -- host: player id -> a controller with an enemy is within the aura
+
+-- PEER
+
+function OnUnder(data)
+    if data.under then
+        gunslinger_controller.set_under_controller()
+    else
+        gunslinger_controller.unset_under_controller()
+    end
+end
+
+-- HOST
+
+-- the stock check measures from db.actor only
+local function check_controllers()
+    local controllers, players, near = gunslinger_controller.controller_table, CoopManager:Players(), {}
+    for controller_id in pairs(controllers) do
+        local obj = level.object_by_id(controller_id)
+        if obj and not obj:alive() then
+            controllers[controller_id] = nil
+        elseif obj and obj:get_enemy() then
+            local position = obj:position()
+            for id, player in pairs(players) do
+                if position:distance_to_sqr(player:position()) < gunslinger_controller.under_controller_radius then near[id] = true end
+            end
+        end
+    end
+    for id, player in pairs(players) do
+        local is_near = near[id] or false
+        if is_near ~= (under[id] or false) then
+            under[id] = is_near
+            IRpcToActor(player, "at_gunslinger_controller_patch", "OnUnder", ISerialize({ under = is_near }))
+        end
+    end
+end
+
+-- the forced shot is a final death: the stock sets the health to zero, which the condition would turn into a fall later on.
+-- Its own check of the god mode comes right before that, so it is answered here: the kill is made at once, as the emission's is, and the stock health write is skipped
+local function god_mode(mode, name)
+    if name ~= "g_god" then return get_console_cmd(mode, name) end
+    if not get_console_cmd(mode, name) then IInstantDeath(function() db.actor:kill(db.actor) end) end
+    return true
+end
+
+function Patch()
+    if not gunslinger_controller then return end
+    local update = gunslinger_controller.update_controller_state
+    local env = getfenv(update)
+    setfenv(update, setmetatable({ get_console_cmd = god_mode }, { __index = env, __newindex = env }))
+    -- a peer has no AI memory of the controller's enemy
+    gunslinger_controller.check_controllers = IIsHost() and check_controllers or NOP
+    -- the mod resets itself on the player's machine when the player falls or comes back, so the host asks again
+    RegisterScriptCallback("actor_on_net_destroy", function() under = {} end)
+    for _, event in ipairs({ "coop_player_left", "coop_player_downed", "coop_player_revived" }) do
+        RegisterScriptCallback(event, function(id) under[id] = nil end)
+    end
+end

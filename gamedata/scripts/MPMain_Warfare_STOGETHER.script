@@ -1,0 +1,273 @@
+-- The warfare campaign knows one player; the host runs it, every other player acts through its own ledger and the host world.
+
+-- the menu items each stock module reacts to, by translation key
+local MENU = {
+    warfare_faction_control = {
+        "st_wrfr_cap_point", "st_wrfr_buy_novice_squad", "st_wrfr_buy_adv_squad", "st_wrfr_buy_veteran_squad", "st_wrfr_buy_heli",
+        "st_wrfr_declare_war", "st_wrfr_possess_leader", "st_wrfr_follow", "st_wrfr_attack", "st_wrfr_target", "st_wrfr_move_here",
+        "st_wrfr_send_squad", "st_wrfr_send_all_squad", "st_wrfr_take_squad", "st_wrfr_take_all_squads", "st_wrfr_attack_with_all",
+        "st_wrfr_send_heli_to_point", "st_wrfr_send_heli_to_squad", "st_wrfr_remove_heli",
+    },
+    pda_smart_terrain_warfare = { "st_wrfr_add_influ", "st_wrfr_remove_influ" },
+    pda_actor = { "st_wrfr_release_control_faction", "st_wrfr_take_control_faction", "st_wrfr_show_points", "st_wrfr_hide_points" },
+}
+
+local OLD_click = {}
+local OLD_death = sim_squad_warfare.squad_on_npc_death
+local OLD_capture = smart_terrain_warfare.process_manual_capture
+local OLD_check_owner = smart_terrain_warfare.check_owner
+local OLD_create_squad = utils_obj.create_squad
+local owners = {} -- host: the owner of each smart terrain at its last update
+local claimed = {} -- host: smart terrain id -> the squad a player's capture sent to it
+local selected = {} -- host: player id -> the object selected on that player's PDA when its click came
+
+-- LEDGER (host): what the stock module keeps for its one player, kept for each player. Patch makes these module fields follow AC_ID.
+
+local PER_PLAYER = {
+    warfare = { actor_faction = true, actor_influence_points = true, influence_levels = true },
+    pda_actor = { manual_control = true },
+    smart_terrain_warfare = { manual_point = true },
+    warfare_faction_control = { player_heli = true },
+}
+local states = {} -- host: player id -> the values of those fields
+
+local function state_of(id)
+    if not states[id] then
+        local row = se_load_var(id, nil, "at_warfare") or { points = 0, levels = {}, manual = false }
+        states[id] = { actor_influence_points = row.points, influence_levels = row.levels, manual_control = row.manual,
+            manual_point = row.point, player_heli = row.heli }
+    end
+    return states[id]
+end
+
+local function row_of(player)
+    local state = state_of(player:id())
+    return { points = state.actor_influence_points, levels = state.influence_levels, manual = state.manual_control,
+        point = state.manual_point, heli = state.player_heli }
+end
+
+local function player_view(player, row)
+    IRpcToActor(player, "MPMain_Warfare_STOGETHER", "OnWarfarePlayer", ISerialize({
+        points = row.points, levels = row.levels, manual = row.manual, heli = row.heli,
+        claim = row.point and row.point[1], faction = MPMain_ClientState_STOGETHER.DefaultFaction(player),
+    }))
+end
+
+-- the ledger is saved and sent only when the run changed the row
+local function ledger_saved(player, before, ...)
+    local row = row_of(player)
+    if ISerialize(row) ~= before then
+        se_save_var(player:id(), nil, "at_warfare", row)
+        player_view(player, row)
+    end
+    return ...
+end
+
+-- how many of warfare's own capture runs are open: a squad made inside one is a player's capture, a squad made inside any other player run (a task, a dialog) is not
+local capture_runs = 0
+
+local function enter_capture() capture_runs = capture_runs + 1 end
+local function leave_capture() capture_runs = capture_runs - 1 end
+
+local function capture_run(fn, ...)
+    return pcall_with_restore(enter_capture, leave_capture, nil, nil, fn, ...)
+end
+
+-- runs fn as the player and writes the changes to the ledger
+local function as_player(player, fn, ...)
+    local before = ISerialize(row_of(player))
+    return ledger_saved(player, before, IRunAs(player, nil, capture_run, fn, ...))
+end
+
+-- COMMANDS
+
+-- the same menu click as on the host, from a player who is not the host
+function OnWarfareClick(data)
+    if not IIsHost() or not alife_object(data.id) then return end
+    local player = CoopManager:RpcSender()
+    selected[player:id()] = data.selected
+    return as_player(player, OLD_click[data.module], nil, data.id, data.level, game.translate_string(data.key))
+end
+
+function OnRequestWarfareState()
+    if not IIsHost() then return end
+    local player = CoopManager:RpcSender()
+    player_view(player, row_of(player))
+end
+
+-- the stock reward goes to whoever the kill runs as: another player is paid from their own ledger
+local function squad_on_npc_death(squad, npc, killer)
+    if killer and killer.id ~= 0 and IsPlayer(killer.id) and squad.registered_with_warfare then
+        return as_player(level.object_by_id(killer.id), OLD_death, squad, npc, killer)
+    end
+    return OLD_death(squad, npc, killer)
+end
+
+-- every remote claim is timed and checked by the stock function against the claimant
+local function can_auto_capture(smart, player)
+    local props, options = smart.props, warfare_options.options
+    if not (options.enable_auto_capture and props and (props.base > 0 or props.resource > 0) and smart.owning_faction == "none") then
+        return false
+    end
+    return warfare.distance_to_xz_sqr(smart.position, player:position()) <= options.auto_capture_max_distance ^ 2
+end
+
+-- the stock function calls itself by this name once a claimed point has an owner: inside a player's run it is the stock one
+local function process_manual_capture(smart)
+    if MPMain_STOGETHER.run_as_depth > 0 then return OLD_capture(smart) end
+    IRunAs(db.actor, nil, capture_run, OLD_capture, smart)
+    for id, player in pairs(CoopManager:Players()) do
+        local point = state_of(id).manual_point
+        if id ~= AC_ID and (point and point[1] == smart.id or not point and can_auto_capture(smart, player)) then
+            as_player(player, OLD_capture, smart)
+        end
+    end
+end
+
+local function announce_capture(smart, old, new)
+    for _, player in pairs(CoopManager:Players()) do
+        local faction = MPMain_ClientState_STOGETHER.DefaultFaction(player)
+        if faction == new or faction == old then
+            IRpcToActor(player, "MPMain_Warfare_STOGETHER", "OnWarfareCapture", ISerialize({ id = smart.id, faction = new, lost = faction == old }))
+        end
+    end
+end
+
+-- campaign facts a peer cannot compute, sent when the stock update of the smart changed them
+local function smart_terrain_on_update(smart)
+    local old, new = owners[smart.id], smart.owning_faction
+    owners[smart.id] = new
+    local squad = claimed[smart.id] and alife_object(claimed[smart.id])
+    if not squad then
+        claimed[smart.id] = nil
+    elseif old and new ~= old and squad:get_squad_community() == new then
+        announce_capture(smart, old, new)
+        claimed[smart.id] = nil
+    end
+end
+
+-- PEER
+
+function OnWarfareCapture(data)
+    local smart = alife_object(data.id)
+    if not smart then return end
+    local text = strformat(game.translate_string(data.lost and "st_at_wf_point_lost" or "st_at_wf_point_captured"),
+        warfare_names.faction_names[data.faction] or game.translate_string(data.faction), smart_terrain_warfare.translate_smart_name(smart:name()))
+    news_manager.send_tip(db.actor, text, nil, data.faction, nil, nil)
+end
+
+function OnWarfarePlayer(data)
+    if IIsHost() then
+        return
+    end
+    warfare.actor_faction, warfare.actor_influence_points, warfare.influence_levels = data.faction, data.points, data.levels
+    pda_actor.manual_control, warfare_faction_control.player_heli = data.manual, data.heli
+    smart_terrain_warfare.manual_point = data.claim and { data.claim, game.get_game_time() } or nil
+end
+
+-- the stock menus build themselves from the values above; only the click has to reach the host
+local function forward(module)
+    return function(_, id, level_name, prop)
+        for _, key in ipairs(MENU[module]) do
+            if prop:find(game.translate_string(key), 1, true) then
+                OnICustomScriptAction("MPMain_Warfare_STOGETHER", "OnWarfareClick", ISerialize({ module = module, id = id, level = level_name,
+                    key = key, selected = pda_flagger.get_selected_object_id() }), true, 0)
+                return
+            end
+        end
+    end
+end
+
+-- a smart terrain nobody has updated yet has no owner, and stock check_owner then calls itself through squad_count_defending_all forever
+local function check_owner(smart)
+    if smart and not smart.owning_faction then
+        smart.owning_faction = smart_terrain_warfare.smart_owners[smart.id] or "none"
+    end
+    return OLD_check_owner(smart)
+end
+
+function Patch()
+    -- the stock modules register these at game load, after this runs
+    for module in pairs(MENU) do
+        OLD_click[module] = _G[module].map_spot_menu_property_clicked
+        if not IIsHost() then
+            _G[module].map_spot_menu_property_clicked = forward(module)
+        end
+    end
+
+    RegisterScriptCallback("load_state", function(data) warfare.actor_faction = data.default_faction or "stalker" end)
+
+    if not IIsHost() then
+        smart_terrain.se_smart_terrain.UPDATE_Read = function(self, packet)
+            cse_alife_smart_zone.UPDATE_Read(self, packet)
+            if packet:r_eof() then return end
+            local faction = packet:r_stringZ()
+            self.owning_faction = faction ~= "" and faction or nil
+            self.defense_count = packet:r_float()
+            self.defense_power = packet:r_float()
+            self.resource_count = packet:r_float()
+            self.max_population = packet:r_float()
+            self.target_smarts = {}
+            for _ = 1, packet:r_u16() do self.target_smarts[packet:r_u16()] = true end
+        end
+        RegisterScriptCallback("coop_alife_ready", function()
+            OnICustomScriptAction("MPMain_Warfare_STOGETHER", "OnRequestWarfareState", "", true, 0)
+        end)
+        return
+    end
+    smart_terrain.se_smart_terrain.UPDATE_Write = function(self, packet)
+        cse_alife_smart_zone.UPDATE_Write(self, packet)
+        packet:w_stringZ(self.owning_faction or "")
+        packet:w_float(self.defense_count or 0)
+        packet:w_float(self.defense_power or 0)
+        packet:w_float(self.resource_count or 0)
+        packet:w_float(self.max_population or 0)
+        local targets = {}
+        for id in pairs(self.target_smarts or {}) do targets[#targets + 1] = id end
+        packet:w_u16(#targets)
+        for _, id in ipairs(targets) do packet:w_u16(id) end
+    end
+    -- warfare registered the stock handler by value; its resetter takes the callback off by this name outside Warfare mode
+    UnregisterScriptCallback("squad_on_npc_death", OLD_death)
+    sim_squad_warfare.squad_on_npc_death = squad_on_npc_death
+    RegisterScriptCallback("squad_on_npc_death", squad_on_npc_death)
+    smart_terrain_warfare.process_manual_capture = process_manual_capture
+    -- the fields of the stock modules that hold one player's campaign follow AC_ID; the host's own start from what the modules hold
+    states[0] = {}
+    for name, fields in pairs(PER_PLAYER) do
+        local module = _G[name]
+        for field in pairs(fields) do
+            states[0][field] = module[field]
+            rawset(module, field, nil)
+        end
+        setmetatable(module, {
+            __index = function(_, key)
+                if not fields[key] then return _G[key] end
+                if key == "actor_faction" and AC_ID ~= 0 then return MPMain_ClientState_STOGETHER.DefaultFaction(db.actor) end
+                return state_of(AC_ID)[key]
+            end,
+            __newindex = function(table, key, value)
+                if not fields[key] then return rawset(table, key, value) end
+                if key ~= "actor_faction" or AC_ID == 0 then state_of(AC_ID)[key] = value end
+            end,
+        })
+    end
+    -- the stock click reads the object selected on the PDA of whoever clicked
+    warfare_faction_control.pda_flagger = setmetatable({
+        get_selected_object = function()
+            if AC_ID == 0 then return pda_flagger.get_selected_object() end
+            return selected[AC_ID] and alife_object(selected[AC_ID])
+        end,
+        get_selected_object_id = function()
+            if AC_ID == 0 then return pda_flagger.get_selected_object_id() end
+            return selected[AC_ID]
+        end,
+    }, { __index = pda_flagger })
+    smart_terrain_warfare.check_owner = check_owner
+    utils_obj.create_squad = function(section, smart_name)
+        local squad = OLD_create_squad(section, smart_name)
+        if capture_runs > 0 and squad then claimed[SIMBOARD.smarts_by_names[smart_name].id] = squad.id end
+        return squad
+    end
+    RegisterScriptCallback("smart_terrain_on_update", smart_terrain_on_update)
+end

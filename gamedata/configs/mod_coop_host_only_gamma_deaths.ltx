@@ -1,0 +1,35 @@
+; The host applies on-kill perks, changes goodwill and rolls corpse loot.
+@[perk_based_artefacts]
+npc_on_death_callback = npc_on_death_callback
+monster_on_death_callback = monster_on_death_callback
+
+@[grok_killing_friends_reduces_goodwill]
+npc_on_death_callback = relation_kill_check
+
+@[magazines_loot]
+npc_on_death_callback = npc_on_death
+
+@[npc_camo_drops]
+npc_on_death_callback = npc_on_death_callback
+
+@[smr_loot]
+npc_on_death_callback = npc_on_death_callback
+
+@[npc_loot_claim]
+npc_on_death_callback = npc_on_death_callback
+
+@[ap_ext_loot_claim]
+npc_on_death_callback = _on_death
+monster_on_death_callback = _on_death
+
+; The host runs the killer's voice and the harvester's loot callbacks as that player.
+@[agdd_voiced_actor]
+npc_on_death_callback = npc_on_death_callback
+monster_on_death_callback = monster_on_death_callback
+monster_on_loot_init = monster_on_loot_init
+
+@[ap_ext_object_mutator]
+monster_on_loot_init = _on_monster_loot_init
+
+@[haru_skills]
+monster_on_loot_init = monster_on_loot_init

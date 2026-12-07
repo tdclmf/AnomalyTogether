@@ -1,0 +1,228 @@
+-- Custom iTheon's Taskboard (z_taskboard_data): the people and their tasks are the host's, so the host builds and accepts each player's board as that player.
+
+local OLD_finalize = z_taskboard_rare_bonus and z_taskboard_rare_bonus.finalize_capture
+
+local PER_PLAYER = { board_data = true, entry_cache = true, cancel_tasks = true }
+
+local closed = {} -- host: who closed each task, for a bonus the mod pays later
+local boards = {} -- host: the board of each player, kept where the mod keeps the host's own
+local prefixes = {} -- peer: the host's star line for each task on the board
+local building -- host: a board is being built, so the details the tasks write as news are the board's
+
+-- the stars are one ledger, the host's: it grows them for the tasks on this board, and the peer only shows what it is told
+local function send_board(sender)
+    local stars = {}
+    z_taskboard_rare_bonus.clear_display_cache()
+    for _, tasks in pairs(z_taskboard_data.board_data) do
+        for _, task in ipairs(tasks) do stars[task.task_id] = z_taskboard_rare_bonus.get_star_prefix(task.task_id, task.task_details) end
+    end
+    for _, task in ipairs(z_taskboard_data.cancel_tasks) do stars[task.task_id] = z_taskboard_rare_bonus.get_star_prefix(task.task_id, task.task_details) end
+    IRpcToActor(sender, "at_13custom_taskboard_patch", "OnBoard",
+        ISerialize({ board = z_taskboard_data.board_data, cancel = z_taskboard_data.cancel_tasks, stars = stars }))
+end
+
+local function build_board(sender, cancel)
+    local tb = z_taskboard_data
+    tb.cancel_tasks = cancel
+    tb.clear_cached_data()
+    tb.purge_stale_cancel_entries()
+    local npcs = tb.scan_nearby_npcs()
+    tb.generate_tasks_for_npcs(npcs)
+    tb.board_data = tb.get_prepared_task_data(npcs)
+    -- the peer cannot prepare a category itself: the descriptions come from the host's tasks
+    for effect, tasks in pairs(tb.board_data) do
+        tb.prepare_category_descriptions(tasks)
+        if #tasks == 0 then tb.board_data[effect] = nil end
+    end
+    for _, tasks in pairs(tb.board_data) do
+        for _, task in ipairs(tasks) do
+            tb.entry_cache[task.key] = task
+            tb.get_task_details_for_ui(task)
+            for _, dup in ipairs(task.duplicates or {}) do tb.get_task_details_for_ui(dup) end
+        end
+    end
+    send_board(sender)
+end
+
+local function accept_task(sender, data)
+    local tb = z_taskboard_data
+    local task = tb.entry_cache[data.key]
+    local manager = task_manager.get_task_manager()
+    local info = manager.task_info[task.task_id]
+    tb.cancel_tasks = data.cancel
+    if not (info and info.t) then
+        z_taskboard_rare_bonus.on_accept(task.task_id, task.npc_id, task.task_details)
+        tb.accept_task(data.key)
+    end
+    local active = manager.task_info[task.task_id]
+    if active and active.t then tb.remove_duplicate_tasks(task.task_id) end
+    send_board(sender)
+end
+
+local function pay_bonus(quest_id, acc, quest_reward, mult_rate, mode)
+    OLD_finalize(quest_id, acc, quest_reward, mult_rate, mode)
+    -- the mod only gives the money: announcing it shares it like the task's own
+    local amount = z_taskboard_rare_bonus.calc_bonus(acc.stars, quest_reward, mult_rate)
+    if amount > 0 then
+        local part = news_manager.relocate_money(db.actor, "in", amount) or amount
+        news_manager.send_tip(db.actor, string.format(game.translate_string("st_rb_bonus_tip"), part))
+    end
+end
+
+-- a task that paid no money gets its bonus from a later update or a save, where db.actor is the host
+local function finalize_capture(quest_id, ...)
+    local closer = CoopManager:Players()[closed[quest_id]]
+    return MPMain_Tasks_STOGETHER.in_reward(IRunAs, closer or db.actor, nil, pay_bonus, quest_id, ...)
+end
+
+-- the mod reads a task's reward from the money its player is given, and pays the bonus after the stock callback has returned
+local function wrap_task_callback()
+    local inner = task_manager.task_callback
+    task_manager.task_callback = function(tsk, state)
+        local id = tsk:get_id()
+        local closer = CoopManager:Players()[MPMain_Tasks_STOGETHER.closers[id]]
+        if state == task.completed then closed[id] = closer and closer:id() end
+        return IRunAs(closer or db.actor, nil, inner, tsk, state)
+    end
+end
+
+local CARD_CAPTIONS = { new = "general_new_task", complete = "general_complete_task", fail = "general_fail_task", reversed = "general_reverse_task", updated = "general_update_task" }
+
+-- while the board accepts a task the mod says the player is talking, so the stock card would go to a talk window that is not open: the host gets it as news
+local function wrap_send_task()
+    local inner = news_manager.send_task
+    news_manager.send_task = function(actor, kind, tsk, ...)
+        if not z_taskboard_data.currently_processed_npc_id then return inner(actor, kind, tsk, ...) end
+        xr_sound.set_sound_play(0, "pda_task")
+        level.object_by_id(0):give_game_news(game.translate_string(CARD_CAPTIONS[kind]), game.translate_string(tsk:get_title() or "") .. ".",
+            tsk:get_icon_name() or "ui_iconsTotal_storyline", 0, kind == "updated" and 5000 or 10000)
+    end
+end
+
+-- the mod's hooks sit on the methods of every game object, so what concerns another player's actor is sorted out there
+local function wrap_actor_methods()
+    local meta = getmetatable(db.actor)
+    local index = meta.__index
+    meta.__index = function(obj, key)
+        local method = index(obj, key)
+        if key == "give_talk_message2" then
+            -- a task writes its details as news to the player: the board keeps them
+            return function(self, title, text, icon, ...)
+                if not building then return method(self, title, text, icon, ...) end
+                if z_taskboard_data.get_tasks_details_capture_next() then
+                    z_taskboard_data.add_tasks_details({ task_title = title, task_details = text, task_icon = icon })
+                end
+            end
+        elseif key == "is_talking" then
+            return function(self, ...)
+                if z_taskboard_data.currently_processed_npc_id then return true end
+                return method(self, ...)
+            end
+        elseif key == "give_money" then
+            -- the reward sharing gives the other players their money: it is not part of the closed task's reward
+            return function(self, amount)
+                if self:id() ~= db.actor:id() then return z_taskboard_rare_bonus.orig_give_money(self, amount) end
+                return method(self, amount)
+            end
+        end
+        return method
+    end
+end
+
+local function wrap_mod_hooks()
+    UnregisterScriptCallback("actor_on_first_update", wrap_mod_hooks)
+    wrap_task_callback()
+    wrap_actor_methods()
+    wrap_send_task()
+end
+
+local function state()
+    local board = boards[AC_ID]
+    if not board then
+        board = { board_data = {}, entry_cache = {}, cancel_tasks = {} }
+        boards[AC_ID] = board
+    end
+    return board
+end
+
+-- HOST
+
+function RequestBoard(data)
+    if not IIsHost() then return end
+    local sender = CoopManager:RpcSender()
+    building = true
+    ISharedText(IRunAs, sender, nil, build_board, sender, data.cancel)
+    building = false
+end
+
+-- another player may have taken the task or killed the person since the board was built
+function AcceptTask(data)
+    if not IIsHost() then return end
+    local sender = CoopManager:RpcSender()
+    building = true
+    ISharedText(IRunAs, sender, nil, accept_task, sender, data)
+    building = false
+end
+
+function FailTask(data)
+    if not IIsHost() then return end
+    local manager = task_manager.get_task_manager()
+    IRunAs(CoopManager:RpcSender(), nil, manager.set_task_failed, manager, data.id)
+end
+
+-- PEER
+
+function OnBoard(data)
+    z_taskboard_data.board_data, z_taskboard_data.cancel_tasks, prefixes = data.board, data.cancel, data.stars
+    z_taskboard_data.board_dirty = true
+end
+
+function Patch()
+    if not z_taskboard_data or not z_taskboard_overrides or not z_taskboard_rare_bonus then return end
+    for name in pairs(z_taskboard_overrides.OVERRIDABLE_SCRIPTS) do
+        if _G[name] then _G[name].CreateTimeEvent = nil end
+    end
+    if IIsHost() then
+        -- every player has his own board: the mod's board fields follow the player whose turn it is
+        local mod = z_taskboard_data
+        for name in pairs(PER_PLAYER) do rawset(mod, name, nil) end
+        setmetatable(mod, {
+            __index = function(_, name)
+                if PER_PLAYER[name] then return state()[name] end
+                return _G[name]
+            end,
+            __newindex = function(_, name, value)
+                if PER_PLAYER[name] then state()[name] = value else rawset(mod, name, value) end
+            end })
+        -- a board's tasks write their details from zero-delay timers, which the stock board collects on the next tick: here they run now
+        local timer = z_taskboard_overrides.original_CreateTimeEvent
+        z_taskboard_overrides.original_CreateTimeEvent = function(event, action, delay, fn, ...)
+            if building and delay == 0 then return fn(...) end
+            return timer(event, action, delay, fn, ...)
+        end
+        z_taskboard_rare_bonus.finalize_capture = finalize_capture
+        -- the mod's own tip names the whole bonus: pay_bonus tells the part that reached the player
+        z_taskboard_rare_bonus.news_manager = setmetatable({ send_tip = NOP }, { __index = news_manager })
+        RegisterScriptCallback("actor_on_net_destroy", function() boards, closed = {}, {} end)
+        RegisterScriptCallback("coop_player_left", function(id) boards[id] = nil end)
+        -- the mod wraps the task callback and the actor methods when the game loads, so these wrap what it made, once the game has started
+        RegisterScriptCallback("actor_on_first_update", wrap_mod_hooks)
+        return
+    end
+    RegisterScriptCallback("actor_on_net_destroy", function() prefixes = {} end)
+    z_taskboard_data.reset_taskboard = function()
+        if z_taskboard_data.is_refresh_on_cooldown() then return end
+        z_taskboard_data.last_refresh_time = time_global()
+        z_taskboard_data.clear_cached_data()
+        OnICustomScriptAction("at_13custom_taskboard_patch", "RequestBoard", ISerialize({ cancel = z_taskboard_data.cancel_tasks }), true, 0)
+    end
+    z_taskboard_data.accept_task = function(key)
+        OnICustomScriptAction("at_13custom_taskboard_patch", "AcceptTask", ISerialize({ key = key, cancel = z_taskboard_data.cancel_tasks }), true, 0)
+    end
+    z_taskboard_rare_bonus.on_accept = NOP
+    z_taskboard_rare_bonus.get_star_prefix = function(task_id) return prefixes[task_id] or "" end
+    -- the board's cancel button; the task list is the host's
+    task_manager.CRandomTask.set_task_failed = function(_, task_id)
+        OnICustomScriptAction("at_13custom_taskboard_patch", "FailTask", ISerialize({ id = task_id }), true, 0)
+    end
+end

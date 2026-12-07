@@ -1,0 +1,2677 @@
+-- Immersive Stalker (IS) 0.1.108 beta. No base scripts are overwritten.
+GUI = nil
+local scene = nil
+local quick_exit = nil
+local last_track = nil
+local tracks = nil
+local attachment_name = "zone_actions_prop"
+local data = nil
+local compatibility = nil
+local voice_sound, voice_until, last_voice = nil, 0, nil
+local manual_voice_until, voice_pool = 0, nil
+local voice_end = 0
+local voice_ui, voice_fade = nil, nil
+local voice_volume=0
+local exit_ui = nil
+local voice_levels = nil
+local panic_voice = {critical=false,next_at=0}
+local psy_voice = {next_at=0,next_poll=0}
+local hit_voice = {next_at=0,pending=nil}
+local native_radiation_hit = false
+local distress_until = 0
+local damage_bridge = nil
+local thought_ui = nil
+local thoughts = {next_poll=0,wet=nil,next_at=0,quiet_until=0}
+local combat_voice = {next_at=0, last_shot=nil, burst_at=0, shots=0}
+local menu_sound = nil
+local last_hover_sound = nil
+local reaction_combat_at,reaction_combat_value=0,false
+local speech_faction=nil
+local speech_profile=nil
+local visual_cache_name,visual_cache_value=nil,nil
+local displayed_text_language=nil
+local camera_lifts={0.4,0.8,1.2}
+local camera_turns={math.pi/4,-math.pi/4,math.pi/2,-math.pi/2,math.pi}
+
+local function sound_position(bone, height)
+    -- Avoid querying animated actor bones from the update callback.
+    local pos = vector():set(db.actor:position())
+    pos.y = pos.y + height
+    return pos
+end
+
+local function stop_voice()
+    if zone_actions_folklore then zone_actions_folklore.cancel("voice_stopped") end
+    if zone_actions_reactions then zone_actions_reactions.cancel_joke() end
+    if voice_sound then pcall(function() voice_sound:stop() end) end
+    voice_sound = nil
+    voice_until = 0
+    manual_voice_until = 0
+    voice_pool = nil
+    voice_end = 0
+    voice_fade = nil
+    if voice_ui then voice_ui:HideVoice() end
+end
+
+-- the settings live in the Anomaly Together options page; keys and choices are stored as text
+function option(key, fallback)
+    local value = ui_options.get("anomaly_together/at_immersive/" .. key)
+    if value == nil then return fallback end
+    return tonumber(value) or value
+end
+local options = option
+
+local function log(message)
+    printf("[ZoneActions] %s", tostring(message))
+end
+
+local function update_va_compatibility(force)
+    if zone_actions_va then
+        local ok,err=pcall(zone_actions_va.update,force)
+        if not ok then log("Voiced Actor compatibility error: "..tostring(err)) end
+    end
+end
+
+local function prone_compatibility(operation,saved)
+    if zone_actions_prone then
+        local ok,err=pcall(zone_actions_prone[operation],saved,db.actor)
+        if not ok then log("Prone compatibility error: "..tostring(err)) end
+    end
+end
+
+local wd_screen_names={"wd_promin","wd_vektor","vektor_ring","vektor_arrow"}
+
+local function suspend_wd_hands(saved)
+    local guard={active=true,hooks={}}
+    saved.wd_hands=guard
+    for _,spec in ipairs({{"wd_hands_empty","try_draw",false},{"wd_blocking","is_ui_open",true}}) do
+        local module=rawget(_G,spec[1])
+        local field,result=spec[2],spec[3]
+        local original=type(module)=="table" and module[field]
+        if type(original)=="function" then
+            local wrapper=function(...)
+                if guard.active then return result end
+                return original(...)
+            end
+            guard.hooks[#guard.hooks+1]={module=module,field=field,original=original,wrapper=wrapper}
+            module[field]=wrapper
+        end
+    end
+    -- WD otherwise draws its service item into slot 15 after IS holsters the
+    -- weapon, replacing the actor's upper-body pose. Yield any raised device too.
+    local inspect=rawget(_G,"wd_inspect")
+    if type(inspect)=="table" and type(inspect.yield_for_action)=="function" then
+        local ok,err=pcall(inspect.yield_for_action)
+        if not ok then log("WD inspection yield error: "..tostring(err)) end
+    end
+    if #guard.hooks>0 then log("WD hands suspended") end
+end
+
+local function restore_wd_hands(saved)
+    local guard=saved and saved.wd_hands
+    if not guard then return end
+    saved.wd_hands=nil
+    guard.active=false
+    for _,hook in ipairs(guard.hooks) do
+        if hook.module[hook.field]==hook.wrapper then hook.module[hook.field]=hook.original end
+    end
+    if #guard.hooks>0 then log("WD hands restored") end
+end
+
+local function suspend_wd_screens(saved)
+    -- WD is optional. Do not autoload another mod or change its global zoom flag.
+    local wd=rawget(_G,"wd_attach")
+    if type(wd)~="table" or type(wd.set_screen_hidden)~="function"
+        or type(wd.is_screen_hidden)~="function" then return end
+    local bridge={module=wd,setter=wd.set_screen_hidden,desired={},active=true}
+    for _,name in ipairs(wd_screen_names) do
+        local ok,hidden=pcall(wd.is_screen_hidden,name)
+        if ok and type(hidden)=="boolean" then bridge.desired[name]=hidden end
+    end
+    if not next(bridge.desired) then return end
+    -- Remember later requests from WD (e.g. changing outfit), while keeping the
+    -- screen hidden until our camera is released. New attachments inherit it too.
+    bridge.wrapper=function(name,hidden,...)
+        if bridge.active and bridge.desired[name]~=nil then
+            bridge.desired[name]=not not hidden
+            return bridge.setter(name,true,...)
+        end
+        return bridge.setter(name,hidden,...)
+    end
+    saved.wd_screens=bridge
+    wd.set_screen_hidden=bridge.wrapper
+    for name in pairs(bridge.desired) do
+        local ok,err=pcall(bridge.setter,name,true)
+        if not ok then log("WD screen hide error: "..tostring(err)) end
+    end
+    log("WD screens suspended")
+end
+
+local function restore_wd_screens(saved)
+    local bridge=saved and saved.wd_screens
+    if not bridge then return end
+    saved.wd_screens=nil
+    bridge.active=false
+    local wd=bridge.module
+    if wd.set_screen_hidden==bridge.wrapper then wd.set_screen_hidden=bridge.setter end
+    -- If another mod wrapped our function, retain its wrapper; ours becomes a
+    -- transparent delegate. Never restore unconditional global visibility.
+    local setter=type(wd.set_screen_hidden)=="function" and wd.set_screen_hidden or bridge.setter
+    for name,hidden in pairs(bridge.desired) do
+        local ok,err=pcall(setter,name,hidden)
+        if not ok then log("WD screen restore error: "..tostring(err)) end
+    end
+    log("WD screens restored")
+end
+
+local function play_menu_sound(name)
+    local volume = tonumber(options("menu_volume", 0.25)) or 0.25
+    if name=="hover" or name=="confirm" then volume=math.min(1,volume*2) end
+    if name=="hover" then
+        local index=math.random(4)
+        if index==last_hover_sound then index=index%4+1 end
+        last_hover_sound=index
+        name="hover_"..index
+    end
+    name="interface\\zone_actions\\"..name
+    if volume <= 0 or not getFS():exist("$game_sounds$", name .. ".ogg") then return end
+    -- Interface feedback is listener-relative; voice and guitar remain 3D.
+    local ok, err = pcall(function()
+        if menu_sound then menu_sound:stop() end
+        menu_sound = sound_object(name)
+        menu_sound:play_at_pos(db.actor, db.actor:position(), 0, sound_object.s2d)
+        menu_sound.volume = volume
+    end)
+    if not ok then log("Menu sound error: " .. tostring(err)) end
+end
+
+local function load_data()
+    if not data then data = zone_actions_data.get() end
+    return data
+end
+
+local function selected_text_language()
+    local selected=tonumber(options("text_language",load_data().text_language_default or 0))
+    return (selected==1 or selected==2) and selected or 0
+end
+
+local function translate(key)
+    local selected=selected_text_language()
+    if selected~=0 then
+        local language=selected==1 and "rus" or "eng"
+        if key=="ui_language" then return language end
+        local id="za_"..language.."_"..key
+        local value=game.translate_string(id)
+        if value and value~="" and value~=id then return value end
+    end
+    return game.translate_string("za_" .. key)
+end
+
+local function update_voice_faction()
+    local community=zone_actions_factions.get()
+    local profile=zone_actions_factions.voice_profile()
+    local faction_changed=community~=speech_faction
+    if faction_changed or profile~=speech_profile then
+        if speech_faction then
+            stop_voice()
+            if faction_changed and zone_actions_reactions then zone_actions_reactions.cancel("faction_changed") end
+            if thought_ui then thought_ui:HideThought() end
+        end
+        speech_faction=community
+        speech_profile=profile
+        log("Voice faction: "..community.."; profile="..profile)
+        if GUI and GUI:IsShown() and GUI.group_id=="phrases" and (not scene or GUI.phrase_menu) then GUI:RefreshPage() end
+    end
+    return profile
+end
+
+local function faction_pools(profile)
+    local catalogue=load_data()
+    return (catalogue.voice_profiles or {})[profile] or catalogue.voice_pools or {}
+end
+
+local weather_thought={rain=true,heavy_rain=true,rain_end=true,clear=true,partly=true,cloudy=true,fog=true,storm=true}
+local danger_thought={emission=true,psi_storm=true}
+
+local function danger_manager(kind)
+    local module=rawget(_G,kind=="emission" and "surge_manager" or "psi_storm_manager")
+    return module and module[kind=="emission" and "SurgeManager" or "PsiStormManager"]
+end
+
+local function danger_active(kind)
+    local manager=danger_manager(kind)
+    return manager and manager.started==true and manager.finished~=true
+end
+
+local function in_shelter()
+    return GetEvent and (GetEvent("underground") or GetEvent("current_safe_cover"))
+end
+
+local function handle_danger_event(category,object,name)
+    if category~="anomalies" then return end
+    local kind=(name=="emission_start" or name=="emission_end") and "emission"
+        or ((name=="psi_storm_start" or name=="psi_storm_end") and "psi_storm")
+    if not kind then return end
+    if name:sub(-4)=="_end" then
+        if thoughts.danger_pending and thoughts.danger_pending.kind==kind then thoughts.danger_pending=nil end
+        return
+    end
+    if not db.actor or not db.actor:alive() or not danger_active(kind)
+        or not options("thoughts_enabled",true) then return end
+    local stamp=danger_manager(kind).inited_time
+    local token
+    if stamp and stamp.get then
+        local y,m,d,h,minute,s,ms=stamp:get(0,0,0,0,0,0,0)
+        token=table.concat({y,m,d,h,minute,s,ms},":")
+    else token=tostring(stamp or "active") end
+    thoughts.danger_seen=thoughts.danger_seen or {}
+    local key="za_thought_event_"..kind
+    local seen=thoughts.danger_seen[kind] or (load_var and load_var(db.actor,key))
+    if seen==token then return end
+    thoughts.danger_seen[kind]=token
+    if save_var then save_var(db.actor,key,token) end
+    -- One reaction per real start, not per weather flash or save reload.
+    -- Already protected actors have no reason to urge themselves to run.
+    if in_shelter() then return end
+    thoughts.danger_pending={kind=kind,expires=time_global()+20000}
+end
+
+-- Explicit diagnostic entry point; no removed MCM option is polled per frame.
+function preview_thought()
+    thoughts.preview_requested=true
+end
+
+function actor_on_interaction(category,object,name)
+    local ok,err=pcall(handle_danger_event,category,object,name)
+    if not ok then log("Danger thought event error: "..tostring(err)) end
+end
+
+local function thought_clock()
+    return game.get_game_time and game.get_game_time() or nil
+end
+
+local function reschedule_idle()
+    local current=thought_clock()
+    if not current then return end
+    thoughts.idle_anchor=current
+    thoughts.idle_interval=math.random(10800,18000)
+    if save_ctime then save_ctime(db.actor,"za_thought_idle_anchor",current) end
+    if save_var then save_var(db.actor,"za_thought_idle_interval",thoughts.idle_interval) end
+end
+
+local function need_stage(module_name,method)
+    local module=rawget(_G,module_name)
+    local key=module_name.."."..method
+    thoughts.need_errors=thoughts.need_errors or {}
+    local ok,value=false,"source unavailable"
+    if module and module[method] then ok,value=pcall(module[method],true) end
+    if ok and tonumber(value) then
+        thoughts.need_errors[key]=nil
+        return math.max(0,math.min(4,tonumber(value)))
+    end
+    if not thoughts.need_errors[key] then
+        thoughts.need_errors[key]=true
+        log("Thought need source unavailable: "..key.."; "..tostring(value))
+    end
+end
+
+local function active_combat()
+    local module=rawget(_G,"xr_combat_ignore")
+    return module and module.fighting_with_actor_npcs and next(module.fighting_with_actor_npcs)~=nil
+end
+
+-- The broad combat registry can retain dead/offline/distant enemies.
+-- Social reactions require a live nearby NPC actually targeting the actor.
+local function reaction_combat()
+    local now=time_global()
+    if now<reaction_combat_at then return reaction_combat_value end
+    reaction_combat_at=now+250;reaction_combat_value=false
+    local module=rawget(_G,"xr_combat_ignore")
+    local enemies=module and module.fighting_with_actor_npcs
+    if not enemies or not db.actor or not db.storage then return false end
+    for id,tracked in pairs(enemies) do
+        local storage=db.storage[id]
+        local npc=storage and storage.object
+        if tracked and npc and IsStalker and IsStalker(npc) and npc:alive()
+            and npc:position():distance_to_sqr(db.actor:position())<=900 then
+            local enemy=npc:best_enemy()
+            if enemy and enemy:id()==db.actor:id() then reaction_combat_value=true;return true end
+        end
+    end
+    return false
+end
+
+local function update_listener_reactions()
+    zone_actions_reactions.update(voice_sound~=nil or (zone_actions_folklore and zone_actions_folklore.is_active()),
+        quick_exit and "quick_exit" or (reaction_combat() and "nearby_combat"))
+end
+
+local function weather_state()
+    local module=rawget(_G,"level_weathers")
+    local manager=module and module.get_weather_manager and module.get_weather_manager()
+    local special=(level.is_wfx_playing and level.is_wfx_playing()) or (manager and manager.weather_fx)
+    local label=manager and manager.levelWeather or ""
+    if special then return nil,true end
+    if label:find("pre_blowout",1,true) then return nil,true end
+    if label:find("_transition",1,true) then return nil,true,true end
+    local kind=manager and manager.get_curr_weather and manager:get_curr_weather()
+    local manager_kind=kind
+    if manager_kind=="pre_blowout" then return nil,true end
+    local preset=level.get_weather and level.get_weather()
+    -- The weather editor calls level.set_weather directly without updating
+    -- manager.cycle. Resolve the rendered preset through the active graph,
+    -- including misleading names such as w_cloudy3 (belongs to rain).
+    if preset and manager and manager.presets then
+        for cycle,presets in pairs(manager.presets) do
+            if presets[preset] and (weather_thought[cycle] or cycle=="foggy") then
+                kind=cycle;break
+            end
+        end
+    end
+    if kind=="foggy" then kind="fog" end
+    if kind=="pre_blowout" then return nil,true end
+    if not weather_thought[kind] then kind=nil end
+    local source=tostring(preset)..":"..tostring(kind)..":"..tostring(manager_kind)
+    if source~=thoughts.weather_source then
+        thoughts.weather_source=source
+        log("Thought weather source: preset="..tostring(preset).."; kind="..tostring(kind).."; manager="..tostring(manager_kind))
+    end
+    return kind,false
+end
+
+local function thought_blocked(preview,kind)
+    if not db.actor or not db.actor:alive() or db.actor:is_talking()
+        or scene or quick_exit or (GUI and GUI:IsShown()) then return true end
+    if danger_thought[kind] then return in_shelter() or not danger_active(kind) end
+    return db.actor.health<=0.30 or voice_sound
+        or (GUI and GUI:IsShown()) or time_global()<thoughts.quiet_until
+        or active_combat() or thoughts.special_weather or danger_active("emission") or danger_active("psi_storm")
+        or (thoughts.weather_transition and weather_thought[kind or "rain"])
+        or (not preview and weather_thought[kind or "rain"] and GetEvent and (GetEvent("underground") or GetEvent("current_safe_cover")))
+end
+
+local function show_thought(kind,preview)
+    local definitions=load_data()
+    local profile=zone_actions_factions.voice_profile()
+    local pools=(definitions.thought_profiles or {})[profile]
+    local prefix=pools and ("thought_"..profile.."_") or "thought_"
+    local count=(pools or definitions.thought_pools or {rain=6})[kind]
+    if not count or count<1 then return false end
+    thoughts.last_ids=thoughts.last_ids or {}
+    local category=prefix..kind
+    local index=math.random(count)
+    if index==thoughts.last_ids[category] then index=index%count+1 end
+    local id=category.."_"..index
+    local text=translate(id)
+    if not text or text=="" or text=="za_"..id then return false end
+    if not thought_ui then thought_ui=ZAThoughtWindow() end
+    thought_ui.kind=kind
+    thought_ui:StartThought(text,preview)
+    log("Thought selected: kind="..kind.."; id=za_"..id.."; preview="..tostring(not not preview))
+    thoughts.last_ids[category]=index
+    if not preview then
+        thoughts.gap_until=time_global()+90000
+        if weather_thought[kind] then thoughts.next_at=time_global()+300000 end
+        if kind=="idle" or kind=="sleepy" or kind=="travel" then reschedule_idle() end
+    end
+    return true
+end
+
+local function weather_pending_valid(kind)
+    local rain=thoughts.rain or 0
+    if kind=="rain" then return rain>=0.08 end
+    if kind=="heavy_rain" then return rain>=0.65 end
+    if kind=="rain_end" then return rain<0.02 end
+    if thoughts.current_weather~=kind then return false end
+    if kind=="clear" or kind=="partly" or kind=="cloudy" then
+        local hour=level.get_time_hours and level.get_time_hours() or 12
+        return hour>=6 and hour<21 and rain<0.02
+    end
+    return true
+end
+
+local function queue_weather(kind,now)
+    if now<thoughts.next_at then return end
+    if thoughts.pending and thoughts.pending.preview then return end
+    local rank={storm=4,heavy_rain=3,rain=2}
+    if not thoughts.pending or not weather_pending_valid(thoughts.pending.kind)
+        or (rank[kind] or 1)>=(rank[thoughts.pending.kind] or 1) then
+        -- A preceding need thought must not eat the weather event's whole
+        -- lifetime while the mandatory 90-second text gap is still running.
+        thoughts.pending={kind=kind,expires=math.max(now,thoughts.gap_until or 0)+15000}
+    end
+end
+
+local function update_thought_schedule(now)
+    if not thoughts.needs then
+        thoughts.needs={hunger=0,thirst=0}
+        if load_var then
+            for kind in pairs(thoughts.needs) do thoughts.needs[kind]=tonumber(load_var(db.actor,"za_thought_"..kind,0)) or 0 end
+        end
+    end
+    local stages={hunger=need_stage("actor_status","get_satienty"),thirst=need_stage("actor_status_thirst","get_water_deprivation")}
+    if not thoughts.status_logged then
+        thoughts.status_logged=true
+        log("Thought reactions ready: hunger="..tostring(stages.hunger).."; thirst="..tostring(stages.thirst)
+            .."; thoughts="..tostring(options("thoughts_enabled",true)))
+    end
+    thoughts.need_pending=nil
+    for _,kind in ipairs({"thirst","hunger"}) do
+        local stage=stages[kind]
+        if stage==0 and thoughts.needs[kind]~=0 then
+            thoughts.needs[kind]=0
+            if save_var then save_var(db.actor,"za_thought_"..kind,0) end
+        elseif stage and stage>thoughts.needs[kind] then
+            if not thoughts.need_pending or stage>thoughts.need_pending.stage then
+                thoughts.need_pending={kind=kind,stage=stage}
+            end
+        end
+    end
+    local current=thought_clock()
+    if not current then return end
+    if not thoughts.idle_anchor then
+        thoughts.idle_anchor=load_ctime and load_ctime(db.actor,"za_thought_idle_anchor") or nil
+        thoughts.idle_interval=load_var and tonumber(load_var(db.actor,"za_thought_idle_interval",0)) or 0
+        if not thoughts.idle_anchor or thoughts.idle_interval<10800 or thoughts.idle_interval>18000 then reschedule_idle() end
+        log("Thought idle timer: remaining_game_seconds="..tostring(math.max(0,thoughts.idle_interval-current:diffSec(thoughts.idle_anchor))))
+    end
+    local passed=current:diffSec(thoughts.idle_anchor)
+    if passed<0 then reschedule_idle();passed=0 end
+    thoughts.idle_due=passed>=thoughts.idle_interval
+    local pos=db.actor:position()
+    if thoughts.last_position then
+        local distance=math.sqrt(pos:distance_to_sqr(thoughts.last_position))
+        if distance<20 then thoughts.walked=(thoughts.walked or 0)+distance end
+    end
+    thoughts.last_position=vector():set(pos)
+end
+
+local function update_thoughts()
+    if thoughts.failed then return end
+    if not options("thoughts_enabled",true) or not db.actor or not db.actor:alive() then
+        thoughts.pending=nil
+        thoughts.danger_pending=nil
+        thoughts.wet=nil
+        if thought_ui then thought_ui:HideThought() end
+        return
+    end
+    local now=time_global()
+    if thoughts.preview_requested then
+        thoughts.preview_requested=nil
+        thoughts.pending={expires=now+15000,preview=true}
+    end
+    if thought_ui and thought_ui.active then
+        if thought_blocked(thought_ui.preview,thought_ui.kind) then thought_ui:HideThought() else thought_ui:UpdateThought() end
+    end
+    if now>=thoughts.next_poll then
+        thoughts.next_poll=now+1000
+        if active_combat() then thoughts.quiet_until=math.max(thoughts.quiet_until,now+30000) end
+        update_thought_schedule(now)
+        local cycle,special,transition=weather_state()
+        thoughts.special_weather=special and not transition
+        thoughts.weather_transition=transition
+        local name=level.name and level.name() or "current"
+        local rain=level.rain_factor and (tonumber(level.rain_factor()) or 0) or 0
+        thoughts.rain=rain
+        if not special then thoughts.current_weather=cycle end
+        if thoughts.level~=name then
+            if thoughts.level and thought_ui then thought_ui:HideThought() end
+            thoughts.level=name
+            thoughts.wet=nil
+            thoughts.rise_at=nil
+            thoughts.weather=nil
+            thoughts.weather_candidate=nil
+            thoughts.heavy=nil
+            thoughts.heavy_since=nil
+            if not (thoughts.pending and thoughts.pending.preview) then thoughts.pending=nil end
+        end
+        if special then
+            -- Atmospherics inserts an ordinary cloudy transition between
+            -- cycles. Keep the confirmed previous weather across that bridge.
+            -- Emission effects still reset the baseline to avoid false events.
+            if not transition then
+                thoughts.wet=nil;thoughts.weather=nil;thoughts.heavy=nil;thoughts.dry_since=nil
+            end
+            thoughts.rise_at=nil
+            thoughts.weather_candidate=nil;thoughts.heavy_since=nil
+            if thoughts.pending and not thoughts.pending.preview then thoughts.pending=nil end
+        end
+        if not special and cycle then
+            if not thoughts.weather then thoughts.weather=cycle
+            elseif cycle~=thoughts.weather then
+                if thoughts.weather_candidate~=cycle then thoughts.weather_candidate=cycle;thoughts.weather_since=now end
+                if now-thoughts.weather_since>=15000 then
+                    thoughts.weather=cycle;thoughts.weather_candidate=nil
+                    local hour=level.get_time_hours and level.get_time_hours() or 12
+                    if cycle=="fog" or cycle=="storm" or ((cycle=="clear" or cycle=="partly" or cycle=="cloudy") and hour>=6 and hour<21 and rain<0.02) then queue_weather(cycle,now) end
+                end
+            else thoughts.weather_candidate=nil end
+        end
+        if not special and thoughts.heavy==nil then thoughts.heavy=rain>=0.65 end
+        if not special and rain>=0.65 and not thoughts.heavy then
+            thoughts.heavy_since=thoughts.heavy_since or now
+            if now-thoughts.heavy_since>=4000 then thoughts.heavy=true;queue_weather("heavy_rain",now) end
+        elseif rain<0.45 then thoughts.heavy=false;thoughts.heavy_since=nil end
+        if not special then
+        if thoughts.wet==nil then
+            -- Establish a baseline; loading a rainy save is not a new rain event.
+            thoughts.wet=rain>=0.08
+            thoughts.dry_since=not thoughts.wet and now or nil
+        elseif rain<0.02 then
+            if thoughts.wet then thoughts.dry_since=now;queue_weather("rain_end",now) end
+            thoughts.wet=false
+            thoughts.rise_at=nil
+            if thoughts.pending and not thoughts.pending.preview and (thoughts.pending.kind=="rain" or thoughts.pending.kind=="heavy_rain") then thoughts.pending=nil end
+        elseif rain>=0.08 and not thoughts.wet then
+            thoughts.rise_at=thoughts.rise_at or now
+            if now-thoughts.rise_at>=2000 then
+                thoughts.wet=true
+                if thoughts.dry_since and now-thoughts.dry_since>=5000 and now>=thoughts.next_at then
+                    queue_weather(cycle=="storm" and "storm" or "rain",now)
+                end
+                thoughts.dry_since=nil
+            end
+        elseif not thoughts.wet then thoughts.rise_at=nil
+        end
+        end
+    end
+    local danger=thoughts.danger_pending
+    if danger then
+        if now>danger.expires or not danger_active(danger.kind) then
+            thoughts.danger_pending=nil
+        elseif not thought_blocked(false,danger.kind) then
+            if thought_ui and thought_ui.active then thought_ui:HideThought() end
+            thoughts.danger_pending=nil
+            show_thought(danger.kind,false)
+            return
+        end
+    end
+    local pending=thoughts.pending
+    if pending and now>pending.expires then thoughts.pending=nil;pending=nil end
+    if pending and not pending.preview and not thoughts.weather_transition and not thoughts.special_weather
+        and not weather_pending_valid(pending.kind) then thoughts.pending=nil;pending=nil end
+    if thought_ui and thought_ui.active then return end
+    if not (pending and pending.preview) and now<(thoughts.gap_until or 0) then return end
+    local need=thoughts.need_pending
+    if need and not (pending and pending.preview) and not thought_blocked(false,need.kind) then
+        if show_thought(need.kind,false) then
+            thoughts.needs[need.kind]=need.stage;thoughts.need_pending=nil
+            if save_var then save_var(db.actor,"za_thought_"..need.kind,need.stage) end
+        end
+    elseif pending then
+        local kind=pending.kind or "rain"
+        if not thought_blocked(pending.preview,kind) then
+            thoughts.pending=nil
+            show_thought(kind,pending.preview)
+        end
+    elseif thoughts.idle_due and not thought_blocked(false,"idle") then
+        local kinds={"idle","idle"}
+        local sleep=need_stage("actor_status_sleep","get_sleep_deprivation")
+        if sleep and sleep>=1 then kinds[#kinds+1]="sleepy" end
+        if (thoughts.walked or 0)>=800 then kinds[#kinds+1]="travel" end
+        local kind=kinds[math.random(#kinds)]
+        if show_thought(kind,false) then thoughts.idle_due=false;thoughts.walked=0 end
+    end
+end
+
+local function menu_line_counts()
+    local definitions=load_data()
+    local counts=definitions.menu_line_counts_by_language or {}
+    local language=translate("ui_language")
+    local localized=counts[language] or counts.eng or definitions.menu_line_counts
+    return localized
+end
+
+local function finish_voice(natural)
+    if voice_pool=="folklore" and zone_actions_folklore then zone_actions_folklore.teller_finished(natural and not voice_fade) end
+    if voice_pool=="jokes" and zone_actions_reactions then
+        log("Joke completion: natural="..tostring(not not natural).."; fading="..tostring(voice_fade~=nil).."; remaining_ms="..tostring(voice_end-time_global()))
+        if natural and not voice_fade then
+            local ok,err=pcall(zone_actions_reactions.finish_joke)
+            if not ok then zone_actions_reactions.cancel_joke();log("Joke completion error: "..tostring(err)) end
+        else zone_actions_reactions.cancel_joke() end
+    end
+    if voice_sound then pcall(function() voice_sound:stop() end) end
+    -- A cancelled menu recording no longer occupies the manual speech slot.
+    -- Keep voice_until and the automatic reaction timers unchanged; natural
+    -- endings still retain the ordinary pause for both kinds of speech.
+    if voice_fade and (voice_pool=="everyday" or voice_pool=="jokes" or voice_pool=="folklore") then manual_voice_until=0 end
+    voice_sound=nil
+    voice_volume=0
+    voice_fade=nil
+    voice_pool=nil
+    voice_end=0
+    if voice_ui and voice_ui.active then voice_ui.fade_at=time_global() end
+end
+
+local function fade_voice()
+    if zone_actions_folklore and zone_actions_folklore.is_active() then
+        zone_actions_folklore.cancel("quick_exit")
+        if not voice_sound then manual_voice_until=0 end
+    end
+    if zone_actions_reactions then zone_actions_reactions.cancel_joke() end
+    if voice_sound and not voice_fade then
+        voice_fade={started=time_global(),volume=voice_volume,duration=350}
+    end
+end
+
+local function show_voice_indicator(name,pool,started)
+    if not options("voice_indicator",true) then return end
+    if not voice_ui then voice_ui=ZAVoiceWindow() end
+    voice_ui:StartVoice(name,pool,started)
+end
+
+local function play_voice(name,pool)
+    if voice_sound or not getFS():exist("$game_sounds$",name..".ogg") then return end
+    log("Voice create: " .. name)
+    voice_sound = sound_object(name)
+    log("Voice play: " .. name)
+    voice_sound:play_at_pos(db.actor, sound_position("bip01_head", 1.6), 0, sound_object.s3d)
+    voice_volume=options("voice_volume", 0.7)
+    voice_sound.volume = voice_volume
+    local started=time_global()
+    voice_until = started + math.max(voice_sound:length(), 1000) + 1500
+    manual_voice_until = voice_until
+    voice_pool = pool
+    voice_end = voice_until - 1500
+    if pool=="jokes" and voice_volume>0 and zone_actions_reactions then
+        local ok,err=pcall(zone_actions_reactions.begin_joke)
+        if not ok then zone_actions_reactions.cancel_joke();log("Joke listeners error: "..tostring(err)) end
+    end
+    local ok,err=pcall(show_voice_indicator,name,pool,started)
+    if not ok then log("Voice indicator error: "..tostring(err)) end
+    log("Voice started: " .. name)
+    last_voice = name
+    return true
+end
+
+local function speak(pool)
+    pool=pool or "combat"
+    local profile=update_voice_faction()
+    local manual=pool=="everyday" or pool=="jokes" or pool=="folklore"
+    if manual and zone_actions_reply_queue.is_busy() then return end
+    if not db.actor or not db.actor:alive() or db.actor:is_talking()
+        or voice_sound or (zone_actions_folklore and zone_actions_folklore.is_active())
+        or time_global() < (manual and manual_voice_until or voice_until) then return end
+    if pool=="folklore" then
+        if not zone_actions_factions.has_folklore() then return end
+        stop_voice()
+        return zone_actions_folklore.start(load_data().folklore,
+            function(name) return play_voice(name,"folklore") end,options("voice_volume",0.7)>0)
+    end
+    local choices={}
+    for _,name in ipairs(faction_pools(profile)[pool] or {}) do
+        if name~=last_voice and getFS():exist("$game_sounds$",name..".ogg") then choices[#choices+1]=name end
+    end
+    if #choices==0 then return end
+    stop_voice()
+    return play_voice(choices[math.random(#choices)],pool)
+end
+
+-- co-op: another player or an NPC told a joke nearby; this character laughs or comments in its own voice, with the speech indicator
+function react_to_joke(theme,from_npc)
+    if not options(from_npc and "npc_joke_reactions" or "joke_reactions",true) or options("voice_volume",0.7)<=0 then return end
+    if voice_sound or not db.actor or not db.actor:alive() or db.actor:is_talking() then return end
+    local prefix=((faction_pools(update_voice_faction()).everyday or {})[1] or ""):match("human\\([^\\]+)\\")
+    if not prefix then return end
+    local base="characters_voice\\human\\"..prefix.."\\reactions\\"..(theme=="reac_laugh" and "story\\laughter_" or "joke\\reaction_joke_")
+    local choices={}
+    for i=1,30 do
+        if getFS():exist("$game_sounds$",base..i..".ogg") then choices[#choices+1]=base..i end
+    end
+    if #choices==0 then return end
+    return play_voice(choices[math.random(#choices)],"reaction")
+end
+
+local function confirmed_hit(actor, amount)
+    if db.actor and actor and actor:id()==db.actor:id() and tonumber(amount) and tonumber(amount)>0 then
+        thoughts.quiet_until=time_global()+8000
+        if zone_actions_reactions then zone_actions_reactions.cancel("actor_damage") end
+        if zone_actions_folklore and zone_actions_folklore.is_active() then stop_voice() end
+    end
+    if not db.actor or not actor or actor:id()~=db.actor:id() or not tonumber(amount)
+        or tonumber(amount)<=0 or not db.actor:alive() or db.actor:is_talking()
+        or quick_exit or (GUI and GUI:IsShown() and not scene)
+        or not options("hit_voice_auto",true) then return end
+    local now=time_global()
+    if now<hit_voice.next_at or now<distress_until or voice_sound or now<voice_until then return end
+    -- Leave the native damage callback immediately; audio runs on actor update.
+    -- Repeated impacts must not postpone the response indefinitely.
+    if not hit_voice.pending then hit_voice.pending={ready_at=now+100,expires=now+800} end
+end
+
+function actor_on_before_hit(impact)
+    -- The native hit callback precedes inherited::Hit, where outfit protection
+    -- and actor immunities are applied. Copy values only: never modify SHit.
+    native_radiation_hit=db.actor and impact and impact.type==3 or false -- ALife::eHitTypeRadiation
+end
+
+function actor_on_hit_callback(actor, amount)
+    local radiation=native_radiation_hit
+    native_radiation_hit=false
+    if radiation then return end
+    confirmed_hit(actor,amount)
+end
+
+local function connect_gamma_damage()
+    -- GAMMA applies physical damage itself, clears SHit.power and calls
+    -- PBA_a_ohc directly instead of broadcasting actor_on_hit_callback.
+    -- Observe its finalized damage; do not touch SHit, health or flags.
+    local balancer=rawget(_G,"grok_actor_damage_balancer")
+    if not balancer or type(balancer.PBA_a_ohc)~="function" then return end
+    if damage_bridge and damage_bridge.module==balancer and balancer.PBA_a_ohc==damage_bridge.wrapper then return end
+    local original=balancer.PBA_a_ohc
+    local wrapper=function(actor,amount,...)
+        local function observed(...)
+            -- This bridge already supplies finalized physical/elemental damage;
+            -- a cancelled native radiation hit must not mask it.
+            local ok,err=pcall(confirmed_hit,actor,amount)
+            if not ok then log("GAMMA hit observer error: "..tostring(err)) end
+            return ... -- Preserve all original return values, including nils.
+        end
+        return observed(original(actor,amount,...))
+    end
+    balancer.PBA_a_ohc=wrapper
+    damage_bridge={module=balancer,wrapper=wrapper}
+    log("GAMMA finalized damage observer connected")
+end
+
+local function update_hit_voice()
+    local now=time_global()
+    local pending=hit_voice.pending
+    if not pending then return end
+    if now>pending.expires or not db.actor or not db.actor:alive() or db.actor:is_talking()
+        or quick_exit or not options("hit_voice_auto",true)
+        or (GUI and GUI:IsShown() and not scene) then hit_voice.pending=nil;return end
+    if now<pending.ready_at then return end
+    -- An impact may have just aborted an animation. Allow its normal damage
+    -- cleanup to finish, but never queue a reaction long after the impact.
+    if scene then return end
+    hit_voice.pending=nil
+    if now<hit_voice.next_at or now<distress_until or voice_sound or now<voice_until then return end
+    local ok,started=pcall(speak,"hit")
+    if ok and started then
+        distress_until=voice_until+math.random(45000,90000)
+        hit_voice.next_at=distress_until
+    else
+        hit_voice.next_at=now+10000
+        if not ok then stop_voice();log("Hit voice error: "..tostring(started)) end
+    end
+end
+
+local function update_panic_voice()
+    if not db.actor or not db.actor:alive() then
+        panic_voice.critical=false
+        return
+    end
+    local health=db.actor.health
+    if health>=0.30 then panic_voice.critical=false;return end
+    if not options("panic_voice_auto",true) then panic_voice.critical=false;return end
+    local now=time_global()
+    if not panic_voice.critical and health<=0.20 then
+        panic_voice.critical=true
+        panic_voice.next_at=math.max(panic_voice.next_at,now+math.random(3000,6000))
+    end
+    if not panic_voice.critical or now<panic_voice.next_at or now<distress_until
+        or hit_voice.pending or voice_sound or now<voice_until
+        or db.actor:is_talking() or scene or quick_exit or (GUI and GUI:IsShown()) then return end
+    local ok,started=pcall(speak,"panic")
+    if ok and started then
+        distress_until=voice_until+math.random(45000,90000)
+        panic_voice.next_at=distress_until
+    else
+        panic_voice.next_at=now+10000
+        if not ok then stop_voice();log("Panic voice error: "..tostring(started)) end
+    end
+end
+
+local function update_psy_voice()
+    local now=time_global()
+    if now<psy_voice.next_poll then return end
+    psy_voice.next_poll=now+1000
+    if not db.actor or not db.actor:alive() or not zone_actions_olr
+        or not options("psy_voice_auto",true) then return end
+    local health=zone_actions_olr.psy_health()
+    if not health or health>0.30 or now<psy_voice.next_at then return end
+    if scene or quick_exit or (GUI and GUI:IsShown()) or db.actor:is_talking()
+        or voice_sound or now<voice_until or now<distress_until or hit_voice.pending
+        or (options("panic_voice_auto",true) and db.actor.health<=0.20)
+        or zone_actions_reply_queue.is_busy()
+        or (zone_actions_reactions and zone_actions_reactions.is_active()) then return end
+    if options("voice_volume",0.7)<=0 then return end
+    local ok,started=pcall(speak,"psy")
+    if ok and started then
+        psy_voice.next_at=voice_end+math.random(180000,240000)
+    else
+        psy_voice.next_poll=now+10000
+        if not ok then stop_voice();log("Psy voice error: "..tostring(started)) end
+    end
+end
+
+function actor_on_weapon_fired(actor, weapon)
+    -- This callback also receives other shooters on some engine builds.
+    if not db.actor or not actor or not weapon or actor:id()~=db.actor:id() then return end
+    thoughts.quiet_until=time_global()+8000
+    if zone_actions_reactions then zone_actions_reactions.cancel("actor_shot") end
+    if zone_actions_folklore and zone_actions_folklore.is_active() then stop_voice() end
+    if not db.actor:alive() or db.actor:is_talking() or scene or quick_exit
+        or (GUI and GUI:IsShown()) or not options("combat_voice_auto",true) then
+        combat_voice.last_shot=nil
+        return
+    end
+    -- Reserve automatic speech for distress while health is critical.
+    if options("panic_voice_auto",true) and (panic_voice.critical or db.actor.health<=0.20) then return end
+    if hit_voice.pending then return end
+    local now=time_global()
+    if not combat_voice.last_shot or now-combat_voice.last_shot>6000 then
+        combat_voice.burst_at=now
+        combat_voice.shots=0
+    end
+    combat_voice.last_shot=now
+    combat_voice.shots=combat_voice.shots+1
+    -- Count real shots, but schedule by time so automatic weapons do not
+    -- produce more speech than single-shot weapons. Never queue idle speech.
+    if combat_voice.shots<3 or now-combat_voice.burst_at<4000
+        or now<combat_voice.next_at or voice_sound or now<voice_until then return end
+    local ok,started=pcall(speak,"combat")
+    if ok and started then
+        combat_voice.next_at=voice_until+math.random(45000,75000)
+    else
+        -- Missing recordings or an audio error must not be retried every shot.
+        combat_voice.next_at=now+10000
+        if not ok then stop_voice();log("Combat voice error: "..tostring(started)) end
+    end
+end
+
+local function visual_name()
+    local raw=db.actor:get_visual_name()
+    if raw~=visual_cache_name then
+        visual_cache_name=raw
+        visual_cache_value=raw:lower():gsub("/", "\\"):gsub("%.ogf$", "")
+    end
+    return visual_cache_value
+end
+
+-- Stream loose OGF/OMF files and read packed ones through the engine VFS.
+local motion_files={files={},visual=nil,lengths=nil}
+
+function motion_files.open(path)
+    local file=io and io.open and io.open(path,"rb")
+    local size,buffer
+    if file then
+        size=file:seek("end")
+        if not size then file:close();return nil end
+    else
+        buffer=r_file_as_string(path)
+        size=#buffer
+    end
+    local reader={pos=0,size=size,buffer=buffer or "",buffer_at=file and -1 or 0}
+    function reader:r_tell() return self.pos end
+    function reader:r_elapsed() return self.size-self.pos end
+    function reader:r_seek(pos)
+        assert(pos>=0 and pos<=self.size,"motion seek outside file")
+        self.pos=pos
+    end
+    function reader:r_u8()
+        assert(self.pos<self.size,"motion read outside file")
+        local index=self.pos-self.buffer_at+1
+        if index<1 or index>#self.buffer then
+            assert(file:seek("set",self.pos),"motion file seek failed")
+            self.buffer=file:read(math.min(512,self.size-self.pos)) or ""
+            self.buffer_at=self.pos
+            index=1
+        end
+        local byte=self.buffer:byte(index)
+        assert(byte,"motion file read failed")
+        self.pos=self.pos+1
+        return byte
+    end
+    function reader:r_u16()
+        local a,b=self:r_u8(),self:r_u8()
+        return a+b*256
+    end
+    function reader:r_u32()
+        local a,b=self:r_u16(),self:r_u16()
+        return a+b*65536
+    end
+    function reader:r_float()
+        local n=self:r_u32()
+        local sign=n>=2147483648 and -1 or 1
+        local exponent=math.floor(n/8388608)%256
+        local fraction=n%8388608
+        if exponent==255 then return fraction==0 and sign*math.huge or 0/0 end
+        if exponent==0 then return sign*2^-126*(fraction/8388608) end
+        return sign*2^(exponent-127)*(1+fraction/8388608)
+    end
+    function reader:close()
+        if file then return file:close() end
+        self.buffer=""
+        return true
+    end
+    return reader
+end
+
+function motion_files.string(reader,limit,newline)
+    local chars={}
+    for i=1,4096 do
+        assert(reader:r_tell()<limit,"unterminated motion string")
+        local byte=reader:r_u8()
+        if (not newline and byte==0) or (newline and (byte==10 or byte==13)) then
+            if newline and reader:r_tell()<limit then
+                local next_byte=reader:r_u8()
+                if next_byte~=10 and next_byte~=13 then reader:r_seek(reader:r_tell()-1) end
+            end
+            return table.concat(chars)
+        end
+        chars[#chars+1]=string.char(byte)
+    end
+    error("motion string exceeds limit")
+end
+
+function motion_files.need(reader,limit,size)
+    assert(size>=0 and reader:r_tell()+size<=limit,"truncated motion data")
+end
+
+function motion_files.chunks(reader,first,last)
+    local result={}
+    local pos=first
+    while pos<last do
+        reader:r_seek(pos)
+        motion_files.need(reader,last,8)
+        local kind,size=reader:r_u32(),reader:r_u32()
+        local start=reader:r_tell()
+        motion_files.need(reader,last,size)
+        -- Compressed metadata needs a native decompressor. Keep the checked
+        -- catalogue fallback rather than interpreting compressed bytes.
+        assert(kind<2147483648,"compressed motion chunk")
+        result[kind]={start,start+size}
+        pos=start+size
+    end
+    return result
+end
+
+function motion_files.parse(reader)
+    local total=reader:r_tell()+reader:r_elapsed()
+    local chunks=motion_files.chunks(reader,0,total)
+    local refs={}
+    local ref=chunks[19] or chunks[24]
+    if ref then
+        reader:r_seek(ref[1])
+        if chunks[19] then
+            local names=motion_files.string(reader,ref[2])
+            for name in names:gmatch("[^,]+") do refs[#refs+1]=name:match("^%s*(.-)%s*$") end
+        else
+            motion_files.need(reader,ref[2],4)
+            local count=reader:r_u32()
+            assert(count<=64,"too many motion references")
+            for i=1,count do refs[#refs+1]=motion_files.string(reader,ref[2]) end
+        end
+        assert(#refs>0,"empty motion references")
+        return {refs=refs}
+    end
+    local frames,speeds={},{}
+    local motions,definitions=chunks[14],chunks[15]
+    assert(motions and definitions,"missing motion metadata")
+    for id,chunk in pairs(motion_files.chunks(reader,motions[1],motions[2])) do
+        if id~=0 then
+            reader:r_seek(chunk[1])
+            local name=motion_files.string(reader,chunk[2])
+            motion_files.need(reader,chunk[2],4)
+            frames[name]=reader:r_u32()
+        end
+    end
+    reader:r_seek(definitions[1])
+    local limit=definitions[2]
+    motion_files.need(reader,limit,4)
+    local version,partitions=reader:r_u16(),reader:r_u16()
+    assert(version>=3 and version<=4 and partitions<=64,"unsupported motion definitions")
+    for i=1,partitions do
+        motion_files.string(reader,limit)
+        motion_files.need(reader,limit,2)
+        local bones=reader:r_u16()
+        for j=1,bones do
+            motion_files.string(reader,limit)
+            motion_files.need(reader,limit,4)
+            reader:r_seek(reader:r_tell()+4)
+        end
+    end
+    motion_files.need(reader,limit,2)
+    local count=reader:r_u16()
+    for i=1,count do
+        local name=motion_files.string(reader,limit)
+        motion_files.need(reader,limit,24)
+        reader:r_seek(reader:r_tell()+8) -- flags, partition and motion id
+        local speed=reader:r_float()
+        reader:r_seek(reader:r_tell()+12) -- power, accrue and falloff
+        if speed>0 and speed<=100 then speeds[name]=speed end
+        if version>=4 then
+            motion_files.need(reader,limit,4)
+            local marks=reader:r_u32()
+            assert(marks<=4096,"too many motion marks")
+            for j=1,marks do
+                motion_files.string(reader,limit,true)
+                motion_files.need(reader,limit,4)
+                local bytes=reader:r_u32()*8
+                motion_files.need(reader,limit,bytes)
+                reader:r_seek(reader:r_tell()+bytes)
+            end
+        end
+    end
+    local lengths={}
+    for name,n in pairs(frames) do
+        if speeds[name] and n>0 then lengths[name]=n/(30*speeds[name]) end
+    end
+    return {lengths=lengths}
+end
+
+function motion_files.read(path,omf)
+    local fs=getFS()
+    local alias="$game_meshes$"
+    if omf and fs:exist("$level$",path) then alias="$level$" end
+    local key=alias..path
+    if motion_files.files[key]~=nil then return motion_files.files[key] end
+    local result=false
+    if fs:exist(alias,path) then
+        local reader=motion_files.open(fs:update_path(alias,path))
+        if reader then
+            local ok,value=pcall(motion_files.parse,reader)
+            local closed=reader:close()
+            if ok and closed then result=value end
+        end
+    end
+    motion_files.files[key]=result
+    return result
+end
+
+function motion_files.get(visual)
+    if motion_files.visual==visual then return motion_files.lengths end
+    local model=motion_files.read(visual..".ogf")
+    local lengths={}
+    if model then
+        if model.refs then
+            for _,ref in ipairs(model.refs) do
+                -- A wildcard reference cannot be resolved reliably by guessing.
+                local file=not ref:find("*",1,true) and motion_files.read(ref..".omf",true)
+                if not file or not file.lengths then lengths={};break end
+                -- X-Ray resolves duplicate cycle names from the last slot.
+                for name,duration in pairs(file.lengths) do lengths[name]=duration end
+            end
+        else lengths=model.lengths end
+    end
+    motion_files.visual,motion_files.lengths=visual,lengths
+    if not next(lengths) then log("Active motion timing unavailable; using catalogue: "..visual) end
+    return lengths
+end
+
+local function model_motions()
+    compatibility = compatibility or zone_actions_compat.get()
+    local visual = visual_name()
+    local index = compatibility.models[visual]
+    if index then return compatibility.sets[index], visual end
+    -- A model the catalogue does not list (a suit this build added) is read from its own files; every action still checks the motion exists.
+    local lengths = motion_files.get(visual)
+    return next(lengths) and lengths or nil, visual
+end
+
+local function motion_duration(name,uncached)
+    local available, visual = model_motions()
+    -- Keep successful checks only for this validated action and this model.
+    -- A new action still checks the active native model before touching it.
+    if not uncached and scene and scene.visual==visual and scene.motion_lengths then
+        local duration=scene.motion_lengths[name]
+        if duration then return duration end
+    end
+    local duration = motion_files.get(visual)[name] or (available and available[name])
+    if not duration and game.motion_exists then duration = compatibility.instrument_motions[name] end
+    if not duration then return nil, visual .. ": " .. name end
+    if game.motion_exists then
+        local model = visual .. ".ogf"
+        if not getFS():exist("$game_meshes$", model) or not game.motion_exists(model, name) then
+            return nil, visual .. ": " .. name
+        end
+    end
+    return duration
+end
+
+local function validate_action(action)
+    local required = {action.idle, "idle_0_idle_1"}
+    if action.rest then required[#required+1]=action.rest end
+    local lengths={}
+    for _, sequence in ipairs({action.enter or {}, action.exit or {}, action.variants or {}}) do
+        for _, command in ipairs(sequence) do
+            if type(command) == "string" then required[#required + 1] = command end
+        end
+    end
+    for _, motion in ipairs(required) do
+        if not lengths[motion] then
+            local duration, reason = motion_duration(motion,true)
+            if not duration then return false, reason end
+            lengths[motion]=duration
+        end
+    end
+    return true,nil,lengths
+end
+
+local function find_tracks(kind, item_section)
+    local result = {}
+    local prefix = kind == "harmonica" and "music\\harmonica_"
+        or item_section and "music\\guitar_" or "characters_voice\\human\\music\\guitar_"
+    local first, last = (kind == "harmonica" or item_section) and 1 or 0,
+        kind == "harmonica" and 5 or item_section and 28 or 256
+    for i = first, last do
+        local name = prefix .. i
+        if getFS():exist("$game_sounds$", name .. ".ogg") then
+            result[#result + 1] = name
+        end
+    end
+    log("Instrument recordings indexed: " .. tostring(#result))
+    return result
+end
+
+local function stop_sound()
+    if scene and scene.sound then
+        scene.sound:stop()
+        scene.sound = nil
+        scene.sound_volume=nil
+    end
+end
+
+local function next_track()
+    tracks = tracks or find_tracks(scene.action.id, scene.item_section)
+    if #tracks == 0 then
+        log("No instrument recordings found")
+        return
+    end
+    local choices = {}
+    for _, name in ipairs(tracks) do
+        if #tracks == 1 or name ~= last_track then
+            choices[#choices + 1] = name
+        end
+    end
+    local name = choices[math.random(#choices)]
+    stop_sound()
+    log("Music create: " .. name)
+    scene.sound = sound_object(name)
+    log("Music play: " .. name)
+    scene.sound:play_at_pos(db.actor, sound_position("bip01_l_hand", 0.7), 0, sound_object.s3d)
+    scene.sound_volume=options("volume", 0.7)
+    scene.sound.volume = scene.sound_volume
+    if scene.action.id == "guitar" and scene.sound_volume>0 and not scene.guitar_listening_started and zone_actions_reactions then
+        local ok,err=pcall(zone_actions_reactions.begin_guitar)
+        if ok then scene.guitar_listening_started=true
+        else zone_actions_reactions.cancel_guitar();log("Guitar listeners error: "..tostring(err)) end
+    end
+    scene.sound_end = time_global() + math.max(scene.sound:length(), 1000) + 700
+    last_track = name
+    log("Music: " .. name)
+end
+
+local function remove_prop()
+    if scene and scene.prop and db.actor then
+        db.actor:remove_attachment(attachment_name)
+        scene.prop = false
+    end
+end
+
+local function attach_prop(section)
+    remove_prop()
+    local ini = system_ini()
+    local model = ini:r_string(section, "visual")
+    if not model:lower():match("%.ogf$") then model = model .. ".ogf" end
+    if not getFS():exist("$game_meshes$", model) then
+        error("Missing prop model: " .. model)
+    end
+    -- A render attachment leaves no temporary inventory objects in saved games.
+    local prop = db.actor:add_attachment(attachment_name, model:gsub("%.ogf$", ""))
+    if not prop then error("Cannot create prop attachment") end
+    scene.prop = true
+    prop:set_type(1) -- World
+    prop:set_parent_bone(ini:r_string(section, "attach_bone_name"))
+    prop:set_position(ini:r_vector(section, "attach_position_offset"))
+    -- Native attachable_item uses radians in setHPB. Script attachments use degrees.
+    local angles = ini:r_vector(section, "attach_angle_offset")
+    prop:set_rotation(math.deg(angles.x), math.deg(angles.y), math.deg(angles.z))
+end
+
+local function play_motion(name, mix)
+    local duration, reason = motion_duration(name)
+    if not duration then error("Unsupported motion: " .. tostring(reason)) end
+    db.actor:play_cycle(name, mix ~= false)
+    scene.animation_started = true
+    scene.deadline = time_global() + duration * 1000
+    log("Motion: " .. name.."; mix="..tostring(mix~=false).."; duration_ms="..tostring(math.floor(duration*1000+0.5)))
+end
+
+local function start_sequence(phase, sequence)
+    scene.phase = phase
+    scene.resting=nil;scene.rest_until=nil
+    scene.sequence = sequence or {}
+    scene.index = 0
+    scene.deadline = 0
+end
+
+local function sequence_milliseconds(sequence,first)
+    local remaining=0
+    for i=first or 1,#(sequence or {}) do
+        local motion=sequence[i]
+        if type(motion)=="string" then
+            local duration=scene.motion_lengths[motion]
+            remaining=remaining+(duration or motion_duration(motion) or 0)*1000
+        end
+    end
+    return remaining
+end
+
+local function exit_time_remaining()
+    if not scene then return 0 end
+    if scene.phase=="camera_return" then
+        return scene.camera_transition and math.max(0,650-(time_global()-scene.camera_transition.started)) or 0
+    end
+    local remaining=650 -- Include the final return of the camera/control.
+    if scene.phase=="prepare" then
+        remaining=remaining+sequence_milliseconds(scene.action.enter)
+    else
+        if not scene.resting then remaining=remaining+math.max(0,(scene.deadline or 0)-time_global()) end
+        if scene.phase=="enter" or scene.phase=="exit" then remaining=remaining+sequence_milliseconds(scene.sequence,(scene.index or 0)+1) end
+    end
+    if scene.phase~="exit" then remaining=remaining+sequence_milliseconds(scene.action.exit) end
+    return remaining
+end
+
+local function restore_head(saved)
+    if saved.head_visible ~= nil and db.actor and visual_name() == saved.visual then
+        db.actor:set_bone_visible("bip01_head", saved.head_visible, false, false)
+        saved.head_visible = nil
+    end
+end
+
+local function restore_view_fov(saved)
+    local original=saved.original_fov or saved.view_fov
+    if original ~= nil then get_console():execute("fov "..tostring(original)) end
+    saved.view_fov=nil
+end
+
+local function camera_snapshot()
+    if scene and scene.presented_pos then
+        return {pos=vector():set(scene.presented_pos),angles=vector():set(scene.presented_angles),
+            fov=scene.presented_fov}
+    end
+    local dev=device()
+    if not dev.cam_pos or not dev.cam_dir then return nil end
+    local dir=dev.cam_dir
+    return {pos=vector():set(dev.cam_pos),
+        angles=vector():set(math.atan2(-dir.x,dir.z),math.asin(math.max(-1,math.min(1,dir.y))),0),
+        fov=tonumber(dev.fov) or tonumber(get_console():get_float("fov"))}
+end
+
+local function restore_actor_look(saved)
+    if not saved.look_neutralized or not db.actor or not db.actor:alive() then return end
+    -- Actor camera yaw has the opposite sign to the custom camera heading.
+    db.actor:set_actor_direction(-saved.game_camera.angles.x,saved.game_camera.angles.y,0)
+    saved.look_neutralized=nil
+end
+
+local function begin_camera_transition(snapshot)
+    if not snapshot then return end
+    snapshot.started=time_global()
+    scene.camera_transition=snapshot
+end
+
+local function camera_head_visibility(pos)
+    local a=db.actor
+    if not a.get_bone_id or not a.bone_visible or not a.set_bone_visible then return end
+    if a:get_bone_id("bip01_head")==65535 then return end
+    local head
+    if a.bone_position then head=a:bone_position("bip01_head")
+    else head=vector():set(a:position());head.y=head.y+1.6 end
+    local close=pos:distance_to_sqr(head)<0.65*0.65
+    if close then
+        if scene.head_visible==nil then
+            scene.head_visible=a:bone_visible("bip01_head",false)
+            a:set_bone_visible("bip01_head",false,false,false)
+        end
+    elseif not scene.first_person then
+        restore_head(scene)
+    end
+end
+
+local function constrain_camera(pos,center,a)
+    if not demonized_geometry_ray then return pos end
+    local raydir=vector():sub(pos,center)
+    local distance=raydir:magnitude()
+    if distance<0.001 then return pos end
+    raydir:normalize()
+    -- Statics AND objects; the old default (2) missed dynamic cover.
+    local ray=demonized_geometry_ray.geometry_ray({ray_range=distance,contact_range=0.2,flags=3,
+        ignore_object=a,visualize=false})
+    local horizontal=math.sqrt(raydir.x*raydir.x+raydir.z*raydir.z)
+    local right_x=horizontal>0.001 and raydir.z/horizontal or 1
+    local right_z=horizontal>0.001 and -raydir.x/horizontal or 0
+    local allowed=distance
+    -- Keep all five near-plane rays; reuse the synchronous query's origin.
+    local origin=vector()
+    for i=1,5 do
+        origin:set(center)
+        if i==2 or i==3 then
+            local offset=i==2 and 0.12 or -0.12
+            origin.x=origin.x+right_x*offset;origin.z=origin.z+right_z*offset
+        elseif i==4 then origin.y=origin.y+0.12
+        elseif i==5 then origin.y=origin.y-0.12 end
+        local hit=ray:get(origin,raydir)
+        if hit and hit.success and hit.distance<distance then
+            allowed=math.min(allowed,math.max(0,hit.distance-0.2))
+        end
+    end
+    pos:set(center):mad(raydir,allowed)
+    return pos
+end
+
+local function orbit_position(center,a,radius,yaw,pitch)
+    local horizontal=radius*math.cos(pitch)
+    return vector():set(center.x+math.sin(yaw)*horizontal,
+        math.max(a:position().y+0.15,center.y+math.sin(pitch)*radius),
+        center.z+math.cos(yaw)*horizontal)
+end
+
+local function safe_orbit(center,a,radius,yaw,pitch,dt)
+    local wanted=orbit_position(center,a,radius,yaw,pitch)
+    local pos=constrain_camera(wanted,center,a)
+    local minimum=1.05
+    if pos:distance_to_sqr(center)<minimum*minimum then
+        -- Low cover must not push the lens into the actor's chest/backpack.
+        -- First lift the whole orbit above it, checking for a ceiling too.
+        local found=false
+        for _,lift in ipairs(camera_lifts) do
+            local raised=vector():set(center);raised.y=raised.y+lift
+            local reachable=constrain_camera(vector():set(raised),center,a)
+            if reachable:distance_to_sqr(raised)<0.0001 then
+                local candidate=constrain_camera(orbit_position(raised,a,radius,yaw,pitch),raised,a)
+                if candidate:distance_to_sqr(raised)>=minimum*minimum then
+                    center=raised;pos=candidate;found=true;break
+                end
+            end
+        end
+        -- In a narrow space, try an open side rather than entering the model.
+        if not found then
+            for _,turn in ipairs(camera_turns) do
+                local candidate=constrain_camera(orbit_position(center,a,radius,yaw+turn,pitch),center,a)
+                if candidate:distance_to_sqr(center)>=minimum*minimum then pos=candidate;break end
+            end
+        end
+    end
+    local distance=math.sqrt(pos:distance_to_sqr(center))
+    local previous=scene.collision_distance
+    -- Move inward immediately for safety, ease outward after leaving cover.
+    if previous and previous>=minimum and distance>previous then
+        distance=previous+(distance-previous)*(1-math.exp(-dt/0.18))
+        local direction=vector():sub(pos,center)
+        if direction:magnitude()>0.001 then pos:set(center):mad(direction:normalize(),distance) end
+    end
+    scene.collision_distance=distance
+    return pos,center
+end
+
+local function present_camera(pos,angles,collision_center)
+    local target_fov=scene.first_person and 35 or scene.original_fov
+    local transition=scene.camera_transition
+    local fov=target_fov
+    if transition then
+        local t=math.max(0,math.min(1,(time_global()-transition.started)/650))
+        local weight=t*t*(3-2*t)
+        pos=vector():set(transition.pos.x+(pos.x-transition.pos.x)*weight,
+            transition.pos.y+(pos.y-transition.pos.y)*weight,
+            transition.pos.z+(pos.z-transition.pos.z)*weight)
+        local yaw_delta=(angles.x-transition.angles.x+math.pi)%(2*math.pi)-math.pi
+        angles=vector():set(transition.angles.x+yaw_delta*weight,
+            transition.angles.y+(angles.y-transition.angles.y)*weight,0)
+        fov=transition.fov+(target_fov-transition.fov)*weight
+        if t>=1 then scene.camera_transition=nil end
+    end
+    if transition then
+        local center=collision_center or vector():set(db.actor:position())
+        if not collision_center then center.y=center.y+1 end
+        pos=constrain_camera(pos,center,db.actor)
+    end
+    camera_head_visibility(pos)
+    if math.abs(get_console():get_float("fov")-fov)>0.001 then
+        get_console():execute("fov "..tostring(fov))
+    end
+    scene.presented_pos=vector():set(pos)
+    scene.presented_angles=vector():set(angles)
+    scene.presented_fov=fov
+    level.set_cam_custom_position_direction(pos,angles,1,false,false)
+end
+
+local function toggle_view()
+    if not scene or scene.item_section or scene.phase=="camera_return" or not scene.action.first_person or not scene.camera_yaw then return end
+    local snapshot=camera_snapshot()
+    if scene.first_person then
+        scene.first_person=false
+    else
+        local a=db.actor
+        if not a.get_bone_id or not a.bone_visible or not a.set_bone_visible then return end
+        if a:get_bone_id("bip01_head")==65535 then return end
+        local dir=a:direction()
+        scene.eye_base_yaw=math.atan2(-dir.x,dir.z)
+        scene.eye_yaw=0;scene.eye_pitch=0
+        scene.eye_render_yaw=0;scene.eye_render_pitch=0
+        scene.eye_position=nil
+        scene.first_person=true
+    end
+    begin_camera_transition(snapshot)
+    log("First person: "..tostring(scene.first_person))
+end
+
+local function set_camera()
+    local a = db.actor
+    local dir = a:direction()
+    local center = vector():set(a:position())
+    center.y = center.y + 1.0
+    if not scene.camera_yaw then
+        scene.camera_yaw = math.atan2(-2.8 * dir.x + 1.2 * dir.z, -2.8 * dir.z - 1.2 * dir.x)
+        scene.camera_pitch = 0.16
+        scene.camera_distance = 3.1
+    end
+    local now = time_global()
+    local dt = math.min(0.1, math.max(0, (now - (scene.camera_time or now)) / 1000))
+    scene.camera_time = now
+    local smooth = tonumber(options("camera_smoothing", 0.12)) or 0.12
+    local alpha = smooth <= 0 and 1 or (1 - math.exp(-dt / smooth))
+    if not scene.render_yaw then
+        scene.render_yaw, scene.render_pitch, scene.render_distance =
+            scene.camera_yaw, scene.camera_pitch, scene.camera_distance
+    end
+    local yaw_delta = (scene.camera_yaw - scene.render_yaw + math.pi) % (2 * math.pi) - math.pi
+    scene.render_yaw = (scene.render_yaw + yaw_delta * alpha) % (2 * math.pi)
+    scene.render_pitch = scene.render_pitch + (scene.camera_pitch - scene.render_pitch) * alpha
+    scene.render_distance = scene.render_distance + (scene.camera_distance - scene.render_distance) * alpha
+    if scene.first_person then
+        if scene.camera_body_hidden then
+            get_console():execute("show_actor_body 1");scene.camera_body_hidden=nil
+        end
+        local eye=vector():set(a:bone_position("bip01_head"))
+        -- Small eye offset; keep the lens back from held props.
+        local look_alpha=1-math.exp(-dt/0.085)
+        scene.eye_render_yaw=scene.eye_render_yaw+(scene.eye_yaw-scene.eye_render_yaw)*look_alpha
+        scene.eye_render_pitch=scene.eye_render_pitch+(scene.eye_pitch-scene.eye_render_pitch)*look_alpha
+        local yaw=scene.eye_base_yaw+scene.eye_render_yaw
+        eye.x=eye.x-math.sin(yaw)*0.035
+        eye.z=eye.z+math.cos(yaw)*0.035
+        eye.y=eye.y+(scene.action.id == "sit" and 0.35 or 0.30)
+        if not scene.eye_position then scene.eye_position=vector():set(eye) end
+        local p=scene.eye_position
+        p:set(p.x+(eye.x-p.x)*alpha,p.y+(eye.y-p.y)*alpha,p.z+(eye.z-p.z)*alpha)
+        present_camera(p,vector():set(yaw,scene.eye_render_pitch,0))
+        return
+    end
+    local pos
+    pos,center=safe_orbit(center,a,scene.render_distance,scene.render_yaw,scene.render_pitch,dt)
+    -- If no third-person position fits even above/to either side, hide the
+    -- body until there is space again rather than render its inside surfaces.
+    local cramped=pos:distance_to_sqr(center)<1.05*1.05
+    if cramped~=(scene.camera_body_hidden==true) then
+        get_console():execute(cramped and "show_actor_body 0" or "show_actor_body 1")
+        scene.camera_body_hidden=cramped or nil
+    end
+    local view = vector():sub(center, pos)
+    if view:magnitude()<0.001 then view:set(a:direction()) else view:normalize() end
+    local angles = vector():set(math.atan2(-view.x, view.z), math.asin(view.y), 0)
+    present_camera(pos,angles,center)
+    scene.camera_dirty = false
+end
+
+function on_before_mouse_move(x, y, disabled, flags)
+    if scene and scene.menu_suspended then return end
+    if quick_exit or (scene and scene.phase=="camera_return") then if flags then flags.ret_value=true end;return end
+    if (GUI and GUI.phrase_menu) or disabled or not scene or not scene.camera_yaw or not GUI or not GUI:IsShown() then return end
+    local sensitivity = 0.004 * options("camera_sensitivity", 1)
+    if scene.first_person then
+        scene.eye_yaw=math.max(-1.40,math.min(1.40,scene.eye_yaw-x*sensitivity*0.75))
+        scene.eye_pitch=math.max(-1.05,math.min(0.85,scene.eye_pitch-y*sensitivity*0.75))
+        if flags then flags.ret_value=true end
+        return
+    end
+    scene.camera_yaw = (scene.camera_yaw + x * sensitivity) % (2 * math.pi)
+    scene.camera_pitch = math.max(-0.2, math.min(1.25, scene.camera_pitch - y * sensitivity))
+    scene.camera_dirty = true
+    if flags then flags.ret_value = true end
+end
+
+function on_mouse_wheel(direction, flags)
+    if scene and scene.menu_suspended then return end
+    if quick_exit or (scene and scene.phase=="camera_return") then if flags then flags.ret_value=false end;return end
+    if not scene or not scene.camera_yaw or not GUI or not GUI:IsShown() then return end
+    if scene.first_person then if flags then flags.ret_value=false end;return end
+    scene.camera_distance = math.max(1.2, math.min(5, scene.camera_distance + (direction == 1 and -0.25 or 0.25)))
+    scene.camera_dirty = true
+    if flags then flags.ret_value = false end
+end
+
+function stop()
+    if exit_ui and not exit_ui.fade_at then exit_ui:HideArc() end
+    if not scene then return end
+    -- Each restoration is isolated so one failing API cannot prevent the rest.
+    local saved = scene
+    pcall(restore_head, saved)
+    pcall(restore_view_fov, saved)
+    pcall(stop_sound)
+    pcall(remove_prop)
+    if saved.animation_started and not saved.return_idle_started and db.actor and db.actor:alive() then
+        pcall(function()
+            if motion_duration("idle_0_idle_1") then db.actor:play_cycle("idle_0_idle_1", false) end
+        end)
+    end
+    pcall(restore_actor_look,saved)
+    pcall(function() level.remove_cam_custom_position_direction() end)
+    pcall(function()
+        get_console():execute("show_actor_body " .. (saved.body and "1" or "0"))
+    end)
+    if db.actor and db.actor:alive() then
+        pcall(function() db.actor:activate_slot(saved.slot or 0) end)
+    end
+    pcall(restore_wd_hands,saved)
+    pcall(restore_wd_screens,saved)
+    prone_compatibility("restore",saved)
+    scene = nil
+    if saved.action.id=="guitar" and zone_actions_reactions then
+        log("Guitar completion: normal="..tostring(not not saved.completed_normally).."; audible="..tostring(not not saved.guitar_listening_started))
+        if saved.completed_normally and saved.guitar_listening_started then
+            local ok,err=pcall(zone_actions_reactions.finish_guitar)
+            if not ok then zone_actions_reactions.cancel_guitar();log("Guitar completion error: "..tostring(err)) end
+        else zone_actions_reactions.cancel_guitar() end
+    end
+    log("Stopped; camera and equipment restored")
+end
+
+local function finish(normal)
+    if normal and scene then scene.completed_normally=true end
+    stop()
+    if GUI then GUI:Close() end
+end
+
+local function start_camera_return()
+    if not scene.game_camera or not scene.presented_pos then finish(true);return end
+    local snapshot=camera_snapshot()
+    stop_sound()
+    remove_prop()
+    db.actor:play_cycle("idle_0_idle_1",true)
+    scene.return_idle_started=true
+    -- Keep the neutral actor pitch until the custom camera is released. The
+    -- return camera already targets the original view, without bending the
+    -- visible actor or restarting the idle a second time at the end.
+    scene.first_person=false
+    scene.phase="camera_return"
+    begin_camera_transition(snapshot)
+    log("Camera return started")
+end
+
+local function shift_held()
+    return key_state and ((key_state(DIK_keys.DIK_LSHIFT or 42) or 0)~=0
+        or (key_state(DIK_keys.DIK_RSHIFT or 54) or 0)~=0)
+end
+
+local function is_exit_key(key)
+    return tonumber(key)==tonumber(options("exit_key",DIK_keys.DIK_END or 207))
+end
+
+local function request_normal_exit()
+    if not scene or quick_exit then return end
+    if GUI.phrase_menu then GUI.phrase_menu=false;GUI:SetPlaying(true) end
+    scene.exit_requested=true
+    if options("exit_indicator",true) and not (exit_ui and exit_ui.active) then
+        local ok,err=pcall(function()
+            if not exit_ui then exit_ui=ZAExitWindow() end
+            exit_ui:StartArc()
+        end)
+        if not ok then log("Exit indicator error: "..tostring(err)) end
+    end
+end
+
+local function begin_quick_exit()
+    if quick_exit or not scene or not GUI or not GUI:IsShown() then return end
+    if exit_ui then exit_ui:HideArc() end
+    if zone_actions_reactions then zone_actions_reactions.cancel_guitar() end
+    GUI.phrase_menu=false
+    GUI:SetPlaying(true)
+    quick_exit={started=time_global(),health=db.actor.health,music=scene.sound,
+        music_volume=scene.sound_volume or 0}
+    GUI.blackout:SetTextureColor(GetARGB(0,0,0,0))
+    GUI.blackout:Show(true)
+    log("Quick exit requested")
+end
+
+local function update_quick_exit()
+    local transition=quick_exit
+    if not db.actor or not db.actor:alive() or db.actor:is_talking()
+        or db.actor.health < transition.health - 0.001
+        or (scene and visual_name() ~= scene.visual) then
+        finish()
+        return
+    end
+    local now=time_global()
+    local alpha
+    if not transition.restored then
+        alpha=math.min(1,(now-transition.started)/180)
+        GUI.blackout:SetTextureColor(GetARGB(math.floor(alpha*255+0.5),0,0,0))
+        if transition.music and transition.music:playing() then
+            transition.music.volume=transition.music_volume*(1-alpha)
+        end
+        if alpha>=1 then
+            -- Change pose, restore camera/FOV and remove props only under opaque black.
+            stop()
+            transition.restored=true
+            transition.restored_at=now
+        end
+        return
+    end
+    local elapsed=now-transition.restored_at
+    if elapsed>=820 then
+        quick_exit=nil
+        GUI:Close()
+        return
+    end
+    alpha=elapsed<470 and 1 or (1-(elapsed-470)/350)
+    GUI.blackout:SetTextureColor(GetARGB(math.floor(alpha*255+0.5),0,0,0))
+end
+
+local function request_quick_exit()
+    if zone_actions_reactions then zone_actions_reactions.cancel("quick_exit") end
+    thoughts.pending=nil
+    if thought_ui then thought_ui:HideThought() end
+    -- Speech also exists outside action scenes (menu phrases/combat speech).
+    -- Silencing it must not depend on a scene or create a camera blackout.
+    local ok,err=pcall(function() fade_voice();begin_quick_exit() end)
+    if not ok then log("Quick exit error: "..tostring(err));finish() end
+end
+
+local function update_scene()
+    if not scene then return end
+    if not db.actor or not db.actor:alive() or db.actor.health < scene.health - 0.001
+        or db.actor:is_talking()
+        or visual_name() ~= scene.visual
+        or (scene.action.weapon and db.actor:active_slot() ~= scene.slot)
+        or db.actor:position():distance_to_sqr(scene.position) > 0.25 then
+        finish()
+        return
+    end
+    scene.health = db.actor.health
+    if scene.phase=="camera_return" then
+        local target=scene.game_camera
+        local delta=vector():sub(db.actor:position(),scene.position)
+        local pos=vector():set(target.pos.x+delta.x,target.pos.y+delta.y,target.pos.z+delta.z)
+        present_camera(pos,target.angles)
+        if not scene.camera_transition then
+            if exit_ui and exit_ui.active then exit_ui:Complete() end
+            finish(true)
+        end
+        return
+    end
+    if scene.camera_yaw then set_camera() end
+    if scene.sound and scene.sound:playing() then
+        scene.sound:set_position(sound_position("bip01_l_hand", 0.7))
+    end
+    local now = time_global()
+    if scene.phase == "prepare" then
+        if (scene.action.weapon or db.actor:active_slot() == 0) and not db.actor:active_detector() then
+            get_console():execute("show_actor_body 1")
+            begin_camera_transition(scene.initial_camera)
+            scene.initial_camera=nil
+            set_camera()
+            start_sequence("enter", scene.action.enter)
+        elseif now > scene.deadline then
+            error("Cannot holster equipment")
+        end
+        return
+    end
+    if scene.phase == "idle" then
+        if (scene.resting or now>=scene.deadline) and (scene.exit_requested or scene.action.once) then
+            stop_sound()
+            start_sequence("exit", scene.action.exit)
+            return
+        end
+        if scene.resting then
+            if now>=scene.rest_until then
+                scene.resting=nil;scene.rest_until=nil
+                play_motion(scene.action.idle)
+            elseif now>=scene.deadline then
+                -- Keep the native holding motion alive rather than freezing
+                -- the last bite/sip frame throughout the pause.
+                play_motion(scene.action.rest)
+            end
+        elseif now>=scene.deadline then
+            if scene.action.rest then
+                local pause=scene.action.repeat_pause
+                scene.resting=true
+                scene.rest_until=now+math.random(pause[1],pause[2])
+                play_motion(scene.action.rest)
+            else
+                local motion = scene.action.idle
+                local variants = scene.action.variants
+                if variants and math.random(3) == 1 then
+                    motion = variants[math.random(#variants)]
+                end
+                -- Keep native mixed playback across all body partitions.
+                play_motion(motion)
+            end
+        end
+        if scene.action.music and now >= (scene.sound_end or 0) then
+            next_track()
+            if not scene.sound then scene.sound_end = now + 60000 end
+        end
+        return
+    end
+    if now < scene.deadline then return end
+    -- Walk instantaneous attachment commands until the next timed motion.
+    while scene do
+        scene.index = scene.index + 1
+        local command = scene.sequence[scene.index]
+        if not command then
+            if scene.phase == "exit" then start_camera_return(); return end
+            if scene.exit_requested then
+                stop_sound()
+                start_sequence("exit", scene.action.exit)
+                return
+            end
+            scene.phase = "idle"
+            play_motion(scene.action.idle)
+            return
+        elseif type(command) == "string" then
+            play_motion(command)
+            return
+        elseif command.attach then
+            attach_prop(scene.item_section or command.attach)
+        elseif command.detach then
+            remove_prop()
+        end
+    end
+end
+
+local function update_voice_position()
+    voice_sound:set_position(sound_position("bip01_head", 1.6))
+    if voice_fade then
+        local fraction=(time_global()-voice_fade.started)/voice_fade.duration
+        if fraction>=1 then finish_voice()
+        else voice_volume=voice_fade.volume*(1-fraction);voice_sound.volume=voice_volume end
+    end
+end
+
+function actor_on_update()
+    if scene then prone_compatibility("update",scene) end
+    update_va_compatibility()
+    if scene and scene.menu_suspended then
+        local dev=device()
+        if not scene.menu_return_requested or (dev.is_paused and dev:is_paused()) then return end
+        scene.menu_suspended=nil;scene.menu_return_requested=nil
+        if GUI then GUI:ShowDialog(true);Register_UI("ZAWindow", "zone_actions") end
+        log("Animation resumed after main menu")
+    end
+    if db.actor then update_voice_faction() end
+    local speech_blocked=not db.actor or not db.actor:alive() or db.actor:is_talking()
+    if speech_blocked then combat_voice.last_shot=nil end
+    if voice_sound and speech_blocked then stop_voice() end
+    if voice_sound then
+        if not voice_sound:playing() or time_global() >= voice_end then
+            finish_voice(time_global()>=voice_end-150) -- Ignore prematurely stopped recordings.
+        else
+            local ok, err = pcall(update_voice_position)
+            if not ok then stop_voice(); log("Voice position error: " .. tostring(err)) end
+        end
+    end
+    if zone_actions_folklore and zone_actions_folklore.is_active() then
+        local ok,err=pcall(zone_actions_folklore.update,
+            quick_exit and "quick_exit" or (reaction_combat() and "nearby_combat"))
+        if not ok then zone_actions_folklore.cancel("story_error");log("Folklore error: "..tostring(err)) end
+        if zone_actions_folklore.is_active() then
+            -- Reserve the actor's speech across narrative pauses and NPC replies.
+            voice_until=math.max(voice_until,time_global()+1500)
+            manual_voice_until=math.max(manual_voice_until,time_global()+1500)
+            thoughts.quiet_until=time_global()+1500
+        elseif voice_pool=="folklore" then stop_voice() end
+    end
+    update_hit_voice()
+    update_panic_voice()
+    update_psy_voice()
+    if zone_actions_olr then
+        local ok,err=pcall(zone_actions_olr.update)
+        if not ok then log("OLR NPC speech error: "..tostring(err)) end
+    end
+    if zone_actions_reactions and zone_actions_reactions.is_active() then
+        local ok,err=pcall(update_listener_reactions)
+        if not ok then zone_actions_reactions.cancel("reaction_error");log("Listener reaction error: "..tostring(err)) end
+    end
+    local thought_ok,thought_err=pcall(update_thoughts)
+    if not thought_ok then
+        thoughts.failed=true
+        if thought_ui then pcall(function() thought_ui:HideThought() end) end
+        log("Thought overlay error: "..tostring(thought_err))
+    end
+    if voice_ui and voice_ui.active then
+        local ok,err=pcall(voice_ui.UpdateDots,voice_ui)
+        if not ok then voice_ui:HideVoice();log("Voice indicator error: "..tostring(err)) end
+    end
+    if exit_ui and exit_ui.active then
+        local ok,err=pcall(exit_ui.UpdateArc,exit_ui)
+        if not ok then exit_ui:HideArc();log("Exit indicator error: "..tostring(err)) end
+    end
+    if quick_exit then
+        local ok,err=pcall(update_quick_exit)
+        if not ok then log("Quick exit error: "..tostring(err));finish() end
+        return
+    end
+    if not scene then return end
+    local ok, err = pcall(update_scene)
+    if not ok then
+        log("ERROR: " .. tostring(err))
+        finish()
+    end
+end
+
+local function action_unavailable(message, item_section)
+    if item_section then
+        news_manager.send_tip(db.actor, translate(message), nil, nil, 5000)
+        return
+    end
+    GUI.status:Show(true)
+    GUI.status:TextControl():SetText(translate(message))
+end
+
+local function begin_action(action, item_section)
+    if not action or not db.actor or not db.actor:alive() then return end
+    if action.weapon then
+        local weapon = db.actor:active_item()
+        if not weapon or weapon:animation_slot() ~= action.weapon then
+            action_unavailable("weapon", item_section)
+            return
+        end
+    end
+    local v = MODDED_EXES_VERSION or (get_modded_exes_version and get_modded_exes_version()) or 0
+    if tonumber(v) == nil or tonumber(v) < 20260322 then
+        log("Requires Monolith 2026.03.22 or newer")
+        action_unavailable("engine", item_section)
+        return
+    end
+    log("Actor model: " .. visual_name() .. "; action=" .. action.id)
+    local compatible, reason, lengths = validate_action(action)
+    if not compatible then
+        log("Action blocked before animation: " .. tostring(reason))
+        action_unavailable("unsupported", item_section)
+        return
+    end
+    if action.music then
+        tracks = find_tracks(action.id, item_section)
+        if #tracks == 0 then
+            action_unavailable("no_music", item_section)
+            return
+        end
+    end
+    if action.id=="guitar" and zone_actions_reactions then zone_actions_reactions.cancel_guitar() end
+    local initial_camera=camera_snapshot()
+    if not initial_camera or not db.actor.set_actor_direction then
+        log("Action blocked: actor look control or camera snapshot unavailable")
+        action_unavailable("engine", item_section)
+        return
+    end
+    if item_section then
+        GUI = GUI or ZAWindow()
+        GUI.open_key = nil
+    end
+    local original_fov=tonumber(get_console():get_float("fov"))
+    if exit_ui then exit_ui:HideArc() end
+    scene = {
+        original_fov=original_fov,initial_camera=initial_camera,game_camera=initial_camera,
+        action = action, phase = "prepare", deadline = time_global() + 4000,
+        slot = db.actor:active_slot(), body = get_console():get_bool("show_actor_body"),
+        health = db.actor.health, position = vector():set(db.actor:position()),
+        visual = visual_name(), motion_lengths=lengths, item_section=item_section
+    }
+    prone_compatibility("suspend",scene)
+    suspend_wd_hands(scene)
+    suspend_wd_screens(scene)
+    -- Native spine/head callbacks add the gameplay camera pitch to full-body
+    -- motions. Level that camera before holstering and the first animation tick;
+    -- rotating the separate orbit camera alone does not remove this bend.
+    local facing=db.actor:direction()
+    scene.look_neutralized=true
+    db.actor:set_actor_direction(math.atan2(facing.x,facing.z),0,0)
+    if not item_section then play_menu_sound("confirm") end
+    if not action.weapon then db.actor:activate_slot(0) end
+    db.actor:force_hide_detector()
+    GUI.phrase_menu=false
+    GUI.view_key_down=false
+    GUI:SetPlaying(true)
+    if item_section then
+        GUI:ShowDialog(true)
+        Register_UI("ZAWindow", "zone_actions")
+    end
+end
+
+function play_instrument(id, section)
+    if scene or quick_exit then return false, true end
+    if not db.actor or not db.actor:alive() or db.actor:is_talking() or (GUI and GUI:IsShown()) then return false end
+    hide_hud_inventory()
+    for _, action in ipairs(load_data().actions) do
+        if action.id == id then
+            begin_action(action, section)
+            break
+        end
+    end
+    return false, scene ~= nil
+end
+
+class "ZAThoughtWindow" (CUIScriptWnd)
+
+function ZAThoughtWindow:__init() super()
+    self:SetWndRect(Frect():set(0,0,1024,768))
+    self:SetAutoDelete(false)
+    self:AllowCursor(false)
+    local xml=CScriptXmlInit()
+    xml:ParseFile("ui_zone_actions.xml")
+    self.label=xml:InitTextWnd("thought_text",self)
+    self.label:Enable(false)
+    self.sounds={}
+    self:Show(false)
+end
+
+function ZAThoughtWindow:StartThought(text,preview)
+    self.preview=preview
+    self.text=text
+    self.label:SetText("")
+    self.sound_logged=false
+    self.sound_failed=false
+    self.missing_logged=false
+    self.started=time_global()
+    self.times={}
+    self.last_alpha=nil
+    local at=100
+    -- StringTable returns Windows-1251 bytes, one byte per Russian letter.
+    for i=1,#text do
+        self.times[i]=at
+        local char=text:sub(i,i)
+        at=at+(char==" " and 26 or (char:match("[%.%!%?]") and 150 or (char=="," and 90 or 42)))
+    end
+    self.reveal_end=at
+    self.revealed=0
+    self.next_sound=0
+    self.last_update=nil
+    log("Thought started; chars="..#text.."; typing volume="..tostring(options("thought_volume",0.12)))
+    self:Show(true)
+    if not self.active then level.add_dialog_to_render(self);self.active=true end
+    self:UpdateThought()
+end
+
+function ZAThoughtWindow:HideThought()
+    if not self.active then return end
+    level.remove_dialog_to_render(self)
+    self.active=false
+    self:Show(false)
+    for _,sound in pairs(self.sounds) do pcall(function() sound:stop() end) end
+end
+
+function ZAThoughtWindow:PlayLetter()
+    if self.sound_failed then return end
+    local volume=tonumber(options("thought_volume",0.12)) or 0.12
+    if volume<=0 then return end
+    local index=math.random(3)
+    if index==self.last_sound then index=index%3+1 end
+    local name="interface\\zone_actions\\thought_"..index
+    local sound=self.sounds[index]
+    if not sound then
+        if not getFS():exist("$game_sounds$",name..".ogg") then
+            if not self.missing_logged then log("Thought blip missing: "..name);self.missing_logged=true end
+            return
+        end
+        sound=sound_object(name)
+        self.sounds[index]=sound
+    end
+    sound:play_at_pos(db.actor,db.actor:position(),0,sound_object.s2d)
+    sound.volume=math.min(1,volume)
+    if not self.sound_logged then log("Thought blip started; volume="..tostring(volume));self.sound_logged=true end
+    self.last_sound=index
+end
+
+function ZAThoughtWindow:UpdateThought()
+    local now=time_global()
+    if self.last_update and now-self.last_update<25 then return end
+    self.last_update=now
+    local elapsed=now-self.started
+    local fade=math.min(1,elapsed/180)*math.min(1,math.max(0,(self.reveal_end+4100-elapsed)/600))
+    if elapsed>=self.reveal_end+4100 then self:HideThought();return end
+    local count=self.revealed
+    while count<#self.text and elapsed>=self.times[count+1] do count=count+1 end
+    if count>self.revealed and now>=self.next_sound then
+        -- One blip at most per update, never a burst of catch-up sounds.
+        local char=self.text:sub(count,count)
+        local byte=char:byte() or 0
+        if char:match("%w") or byte>=192 or byte==168 or byte==184 then
+            local ok,err=pcall(self.PlayLetter,self)
+            if not ok then self.sound_failed=true;log("Thought sound error: "..tostring(err)) end
+            self.next_sound=now+90
+        end
+    end
+    if count~=self.revealed then
+        -- CUILine draws each coloured span with the font's centre alignment.
+        -- One plain prefix preserves glyph spacing and centres the whole line.
+        -- Do not send hidden suffixes: X-Ray replaces inline colour alpha.
+        self.label:SetText(self.text:sub(1,count))
+    end
+    self.revealed=count
+    local alpha=math.floor(185*fade)
+    if alpha~=self.last_alpha then
+        self.label:SetTextColor(GetARGB(alpha,210,207,190))
+        self.last_alpha=alpha
+    end
+    local dev=device()
+    local aspect=dev.width/dev.height
+    if aspect~=self.layout_aspect then
+        self.layout_aspect=aspect
+        local width=600*(4/3)/aspect
+        self.label:SetWndPos(vector2():set(512-width/2,600))
+        self.label:SetWndSize(vector2():set(width,72))
+    end
+end
+
+class "ZAVoiceWindow" (CUIScriptWnd)
+
+function ZAVoiceWindow:__init() super()
+    self:SetWndRect(Frect():set(0,0,1024,768))
+    self:SetAutoDelete(false)
+    self:AllowCursor(false)
+    local xml=CScriptXmlInit()
+    xml:ParseFile("ui_zone_actions.xml")
+    self.dots={}
+    for i=1,3 do
+        self.dots[i]=xml:InitStatic("voice_dot_"..i,self)
+        self.dots[i]:Enable(false)
+    end
+    self:Show(false)
+end
+
+function ZAVoiceWindow:StartVoice(name,pool,started)
+    voice_levels=voice_levels or (zone_actions_voice_levels and zone_actions_voice_levels.get()) or {profiles={}}
+    self.profile=(voice_levels.profiles or {})[name]
+    self.step=voice_levels.step or 40
+    self.panic=pool=="panic"
+    self.started=started or time_global()
+    self.last_update=self.started
+    self.level=0
+    self.sample_frame=nil
+    self.fade_at=nil
+    self:Show(true)
+    if not self.active then level.add_dialog_to_render(self);self.active=true end
+    self:UpdateDots()
+end
+
+function ZAVoiceWindow:HideVoice()
+    if self.active then level.remove_dialog_to_render(self) end
+    self.active=false
+    self:Show(false)
+end
+
+function ZAVoiceWindow:UpdateDots()
+    if not options("voice_indicator",true) then self:HideVoice();return end
+    local now=time_global()
+    local fade=self.fade_at and (1-(now-self.fade_at)/400) or math.min(1,(now-self.started)/125)
+    if fade<=0 and self.fade_at then self:HideVoice();return end
+    local dev=device()
+    local sx=(4/3)/(dev.width/dev.height)
+    local elapsed=math.max(0,now-self.started)
+    local target=0
+    if self.profile and elapsed<self.profile.duration and not self.fade_at then
+        local frame=math.floor(elapsed/self.step)
+        local samples=self.profile.samples
+        if frame~=self.sample_frame then
+            self.sample_frame=frame
+            self.sample_current=tonumber(samples:sub(frame*2+1,frame*2+2),16) or 0
+            self.sample_next=tonumber(samples:sub(frame*2+3,frame*2+4),16) or 0
+        end
+        local current,next_value=self.sample_current,self.sample_next
+        target=(current+(next_value-current)*(elapsed%self.step)/self.step)/255
+        if voice_sound then target=target*math.min(1,math.max(0,voice_volume/0.7)) end
+    end
+    local dt=math.max(0,now-self.last_update)
+    self.last_update=now
+    local smoothing=target>self.level and 45 or 110
+    self.level=self.level+(target-self.level)*(1-math.exp(-dt/smoothing))
+    for i,dot in ipairs(self.dots) do
+        local rhythm=0.5+0.5*math.sin(elapsed/(self.panic and 105 or 190)-(i-1)*1.4)
+        local level=self.level*(0.88+0.12*rhythm)
+        local diameter=self.panic and (9+level*2.2+rhythm*0.35) or (5.5+level*1.1)
+        local spacing=self.panic and 17 or 12
+        dot:SetWndPos(vector2():set(512+(i-2)*spacing*sx-diameter*sx/2,737-diameter/2))
+        dot:SetWndSize(vector2():set(diameter*sx,diameter))
+        local brightness=self.panic and (130+level*90+rhythm*15) or (65+level*115)
+        local alpha=math.floor(brightness*math.max(0,fade))
+        dot:SetTextureColor(GetARGB(alpha,255,self.panic and 186 or 255,self.panic and 110 or 255))
+    end
+end
+
+class "ZAExitWindow" (CUIScriptWnd)
+
+function ZAExitWindow:__init() super()
+    self:SetWndRect(Frect():set(0,0,1024,768))
+    self:SetAutoDelete(false)
+    self:AllowCursor(false)
+    local xml=CScriptXmlInit()
+    xml:ParseFile("ui_zone_actions.xml")
+    self.track=xml:InitStatic("exit_track",self)
+    self.arc=xml:InitStatic("exit_arc",self)
+    self.track:Enable(false)
+    self.arc:Enable(false)
+    self:Show(false)
+end
+
+function ZAExitWindow:StartArc()
+    self.started=time_global()
+    self.total=math.max(1,exit_time_remaining())
+    self.progress=0
+    self.frame=nil
+    self.fade_at=nil
+    self:Show(true)
+    if not self.active then level.add_dialog_to_render(self);self.active=true end
+    self:UpdateArc()
+end
+
+function ZAExitWindow:HideArc()
+    if self.active then level.remove_dialog_to_render(self) end
+    self.active=false
+    self.fade_at=nil
+    self:Show(false)
+end
+
+function ZAExitWindow:Complete()
+    self.progress=1
+    self.fade_at=time_global()
+    self:UpdateArc()
+end
+
+function ZAExitWindow:UpdateArc()
+    if not options("exit_indicator",true) or not db.actor or not db.actor:alive()
+        or db.actor:is_talking() or quick_exit then self:HideArc();return end
+    local now=time_global()
+    local fade=math.min(1,(now-self.started)/180)
+    if self.fade_at then
+        fade=fade*math.max(0,1-(now-self.fade_at)/260)
+        if now-self.fade_at>=260 then self:HideArc();return end
+    elseif not scene then self:HideArc();return
+    else
+        -- Native motion lengths determine progress. Stalled frames can delay a
+        -- sequence transition: never run backward or finish before the camera.
+        self.progress=math.max(self.progress,math.min(0.98,1-exit_time_remaining()/self.total))
+    end
+    local dev=device()
+    local aspect=dev.width/dev.height
+    if aspect~=self.layout_aspect then
+        self.layout_aspect=aspect
+        local sx=(4/3)/aspect
+        self.track:SetWndPos(vector2():set(512-48*sx,696))
+        self.track:SetWndSize(vector2():set(96*sx,48))
+        self.arc:SetWndPos(vector2():set(512-48*sx,696))
+        self.arc:SetWndSize(vector2():set(96*sx,48))
+    end
+    local frame=math.floor(self.progress*60+0.5)
+    if frame~=self.frame then self.arc:InitTexture("za_exit_arc_"..frame);self.frame=frame end
+    self.track:SetTextureColor(GetARGB(math.floor(24*fade),255,255,255))
+    self.arc:SetTextureColor(GetARGB(math.floor(90*fade),255,255,255))
+end
+
+class "ZAWindow" (CUIScriptWnd)
+
+function ZAWindow:__init() super()
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+    self:SetAutoDelete(false)
+    local xml = CScriptXmlInit()
+    xml:ParseFile("ui_zone_actions.xml")
+    self.ring_hit = xml:Init3tButton("ring_hit", self)
+    self:Register(self.ring_hit,"ring_hit")
+    self:AddCallback("ring_hit",ui_events.BUTTON_CLICKED,self.ClickRing,self)
+    self.ring = xml:InitStatic("ring", self)
+    self.ring:Enable(false)
+    self.highlight = xml:InitStatic("highlight", self)
+    self.highlight:Enable(false)
+    self.highlight:Show(false)
+    self.title = xml:InitStatic("title", self)
+    self.status = xml:InitStatic("status", self)
+    self.buttons = {}
+    self.label_bottom = {}
+    self.icons = {}
+    self.page_index = 0
+    self.group_id = nil
+    for i = 1, 8 do
+        local button = xml:InitStatic("action_" .. i, self)
+        self.label_bottom[i] = xml:InitStatic("action_line2_" .. i, self)
+        self.label_bottom[i]:Enable(false)
+        self.buttons[i] = button
+        button:Enable(false) -- Hit testing uses polar sectors, not rectangular labels.
+        self.icons[i] = xml:InitStatic("icon_" .. i, self)
+        self.icons[i]:Enable(false)
+    end
+    self.cancel_bg = xml:InitStatic("cancel_bg", self)
+    self.cancel_bg:Enable(false)
+    self.cancel_bg:Show(false)
+    self.cancel = xml:Init3tButton("cancel", self)
+    self:Register(self.cancel, "cancel")
+    self:AddCallback("cancel", ui_events.BUTTON_CLICKED, self.Cancel, self)
+    self.page = xml:Init3tButton("page", self)
+    self:Register(self.page, "page")
+    self:AddCallback("page", ui_events.BUTTON_CLICKED, self.NextPage, self)
+    self.blackout = xml:InitStatic("blackout", self)
+    self.blackout:Enable(false)
+    self.blackout:Show(false)
+    self:Layout()
+end
+
+function ZAWindow:Layout()
+    local dev = device()
+    local sy = 0.7
+    local sx = sy * (4 / 3) / (dev.width / dev.height)
+    local function place(w, x, y, width, height)
+        w:SetWndPos(vector2():set(512 + (x - 512) * sx, 384 + (y - 370) * sy))
+        w:SetWndSize(vector2():set(width * sx, height * sy))
+    end
+    self.blackout:SetWndPos(vector2():set(0,0))
+    self.blackout:SetWndSize(vector2():set(1024,768))
+    place(self.ring,212,70,600,600)
+    place(self.ring_hit,212,70,600,600)
+    place(self.highlight,212,70,600,600)
+    place(self.title,162,20,700,40)
+    place(self.cancel_bg,442,350,140,40)
+    place(self.cancel,442,350,140,40)
+    place(self.page,432,428,160,32)
+    place(self.status,112,700,800,50)
+    local count = math.max(1, math.min(8, #(self.items or {}) - self.page_index*8))
+    for i,button in ipairs(self.buttons) do
+        local item=load_data().menu_layouts[count] and load_data().menu_layouts[count][i]
+        if item then
+            local function place_rect(widget,r) place(widget,r[1],r[2],r[3],r[4]) end
+            place_rect(self.icons[i],item[1])
+            place_rect(button,item[2])
+            place_rect(self.label_bottom[i],item[3])
+        end
+    end
+end
+
+function ZAWindow:RefreshPage()
+    self.cancel:TextControl():SetText(translate("cancel"))
+    self.hover_slot=nil
+    self.highlight:Show(false)
+    self.items = {}
+    if not self.group_id then
+        for _,group in ipairs(load_data().groups) do
+            self.items[#self.items+1]={id=group.id,icon=group.icon,group=true}
+        end
+    elseif self.group_id == "phrases" then
+        local profile=zone_actions_factions.voice_profile()
+        local pools=faction_pools(profile)
+        if pools.jokes and #pools.jokes>0 then self.items[#self.items+1]={id="jokes",icon=34,voice="jokes"} end
+        if pools.everyday and #pools.everyday>0 then self.items[#self.items+1]={id="everyday",icon=35,voice="everyday"} end
+        if zone_actions_factions.has_folklore() then self.items[#self.items+1]={id="folklore",icon=36,voice="folklore"} end
+    else
+        for index,action in ipairs(load_data().actions) do
+            if action.group == self.group_id then
+                self.items[#self.items+1]={id=action.id,icon=action.icon,index=index}
+            end
+        end
+    end
+    local line_counts=menu_line_counts()
+    for i,button in ipairs(self.buttons) do
+        local action = self.items[self.page_index * 8 + i]
+        local two_lines=action and (line_counts[action.id] or 1)>1
+        button:Show(action ~= nil)
+        self.icons[i]:Show(action ~= nil)
+        self.label_bottom[i]:Show(not not two_lines)
+        if action then
+            button:TextControl():SetText(translate(action.id .. "_line1"))
+            self.label_bottom[i]:TextControl():SetText(two_lines and translate(action.id .. "_line2") or "")
+            self.icons[i]:InitTexture("za_icon_" .. tostring(action.icon))
+        end
+    end
+    self.title:TextControl():SetText(translate(self.group_id or "title"))
+    self.ring:InitTexture("za_silence_ring_" .. tostring(math.min(8,#self.items)))
+    self.page:Show(#self.items>8)
+    self.page:TextControl():SetText(tostring(self.page_index+1) .. "/" ..
+        tostring(math.ceil(#self.items/8)) .. "  >")
+    self:Layout()
+end
+
+function ZAWindow:UpdateHover(silent)
+    self.cancel_bg:Show(false)
+    if quick_exit or (scene and not self.phrase_menu) or not self:IsShown() then self.highlight:Show(false);return end
+    local pos=GetCursorPosition()
+    local dev=device()
+    local sy=0.7
+    local sx=sy*(4/3)/(dev.width/dev.height)
+    local dx,dy=(pos.x-512)/sx,(pos.y-384)/sy
+    self.cancel_bg:Show(math.abs(dx)<=70 and math.abs(dy)<=20)
+    local radius=math.sqrt(dx*dx+dy*dy)
+    local count=math.min(8,#(self.items or {}))
+    local slot=nil
+    if count>0 and radius>=230*600/1024 and radius<=477*600/1024 then
+        local angle=(math.atan2(dy,dx)+math.pi/2+math.pi/count)%(2*math.pi)
+        slot=math.floor(angle/(2*math.pi/count))+1
+    end
+    if slot~=self.hover_slot then
+        self.hover_slot=slot
+        if slot then
+            self.highlight:InitTexture("za_highlight_"..count.."_"..slot)
+            if not silent and time_global()>=(self.hover_sound_at or 0) then
+                play_menu_sound("hover")
+                self.hover_sound_at=time_global()+100
+            end
+        end
+    end
+    self.highlight:Show(slot~=nil)
+end
+
+function ZAWindow:Update()
+    CUIScriptWnd.Update(self)
+    self:UpdateHover(false)
+end
+
+function ZAWindow:ClickRing()
+    self:UpdateHover(true)
+    if self.hover_slot then self:ChooseSlot(self.hover_slot) end
+end
+
+function ZAWindow:ChooseSlot(index)
+    if scene and not self.phrase_menu then return end
+    local item=self.items and self.items[self.page_index*8+index]
+    if not item then return end
+    if item.voice then
+        local ok,played=pcall(speak,item.voice)
+        if ok and played then
+            play_menu_sound("confirm")
+            if scene then
+                self.phrase_menu=false;self:SetPlaying(true)
+            else
+                self:HideDialog();Unregister_UI("ZAWindow")
+            end
+        elseif not ok then
+            stop_voice();log("Voice error: "..tostring(played))
+        end
+    elseif item.group then
+        self.group_id=item.id
+        self.page_index=0
+        self:RefreshPage()
+        play_menu_sound("confirm")
+    else
+        self:Select(item.index)
+    end
+end
+
+function ZAWindow:NextPage()
+    if scene then return end
+    self.page_index = (self.page_index + 1) % math.max(1,math.ceil(#self.items/8))
+    self:RefreshPage()
+end
+
+function ZAWindow:SetCursorAllowed(allowed)
+    if self.cursor_allowed == allowed then return end
+    -- The dialog holder updates cursor visibility when a dialog is removed/added.
+    -- Re-register this same input window; do not close the action scene.
+    local shown = self:IsShown()
+    if shown then self:HideDialog() end
+    self:AllowCursor(allowed)
+    self:AllowCenterCursor(allowed)
+    self.cursor_allowed = allowed
+    if shown then self:ShowDialog(true) end
+end
+
+function ZAWindow:SetPlaying(value)
+    self.cancel_bg:Show(false)
+    self:SetCursorAllowed(not value)
+    self.ring_hit:Show(not value)
+    self.highlight:Show(false)
+    self.ring:Show(not value)
+    for _, button in ipairs(self.buttons) do button:Show(not value) end
+    for _, icon in ipairs(self.icons) do icon:Show(not value) end
+    for _, label in ipairs(self.label_bottom) do label:Show(not value) end
+    self.title:Show(not value)
+    self.cancel:Show(not value)
+    self.status:Show(not value)
+    self.page:Show(not value)
+    if not value then self:RefreshPage(); self:Layout() end
+    self.status:TextControl():SetText(translate(value and "playing" or "hint"))
+end
+
+function ZAWindow:Select(index)
+    if scene or quick_exit then return end
+    log("Selected action " .. tostring(index))
+    local ok, err = pcall(begin_action, load_data().actions[index])
+    if not ok then log("ERROR: " .. tostring(err)); finish() end
+end
+
+function ZAWindow:TogglePhrases()
+    if quick_exit or not scene or scene.phase=="camera_return" or time_global() < (self.phrase_toggle_at or 0) then return end
+    self.phrase_toggle_at=time_global()+250
+    self.phrase_menu=not self.phrase_menu
+    self.group_id="phrases";self.page_index=0
+    self:SetPlaying(not self.phrase_menu)
+end
+
+function ZAWindow:Cancel()
+    if scene and self.phrase_menu then
+        self.phrase_menu=false;self:SetPlaying(true);return
+    end
+    if scene then
+        -- Finish the current cycle (or entrance) before its matching exit.
+        request_normal_exit()
+        return
+    end
+    if self.group_id then
+        play_menu_sound("back")
+        self.group_id=nil;self.page_index=0;self:RefreshPage()
+        return
+    end
+    play_menu_sound("back")
+    self:Close()
+end
+
+function ZAWindow:Close()
+    quick_exit=nil
+    self.blackout:Show(false)
+    log("Menu close; scene=" .. tostring(scene ~= nil))
+    stop()
+    self:HideDialog()
+    Unregister_UI("ZAWindow")
+end
+
+function ZAWindow:OnKeyboard(dik, event)
+    if scene and scene.menu_suspended then return true end
+    if scene and not self.phrase_menu and dik==DIK_keys.DIK_ESCAPE and event==ui_events.WINDOW_KEY_PRESSED then
+        local ok,err=pcall(function()
+            scene.menu_suspended=true
+            self:HideDialog();Unregister_UI("ZAWindow")
+            get_console():execute("main_menu on")
+        end)
+        if not ok then log("Main menu error: "..tostring(err));finish() end
+        return true
+    end
+    if quick_exit then return true end
+    if event == ui_events.WINDOW_KEY_PRESSED and is_exit_key(dik) then
+        if shift_held() then request_quick_exit() else request_normal_exit() end
+        return true
+    end
+    if event == ui_events.WINDOW_KEY_RELEASED and dik == tonumber(options("view_key", DIK_keys.DIK_SCROLL or 70)) then
+        self.view_key_down=false
+        return true
+    end
+    -- X-Ray can deliver the same press first to the actor callback, then
+    -- to the dialog that callback just opened. Do not interpret it as cancel.
+    if dik == self.open_key then
+        if event == ui_events.WINDOW_KEY_RELEASED then
+            self.open_key_released = true
+            return true
+        end
+        if not self.open_key_released or time_global() < (self.input_ready_at or 0) then
+            return true
+        end
+    end
+    if event == ui_events.WINDOW_KEY_PRESSED then
+        if scene and dik == tonumber(options("view_key", DIK_keys.DIK_SCROLL or 70)) then
+            if not self.view_key_down then
+                self.view_key_down=true
+                local ok,err=pcall(toggle_view)
+                if not ok then log("View error: "..tostring(err));finish() end
+            end
+            return true
+        end
+        if scene and dik == options("key", (DIK_keys.DIK_I or 23)) then self:TogglePhrases();return true end
+        if scene and self.phrase_menu then
+            for i=1,2 do if dik==DIK_keys["DIK_"..i] then self:ChooseSlot(i);return true end end
+        end
+        if dik == DIK_keys.DIK_ESCAPE or dik == options("key", (DIK_keys.DIK_I or 23)) then
+            if not scene or self.phrase_menu then self:Cancel() end
+            return true
+        end
+        if scene then
+            if dik == DIK_keys.DIK_W or dik == DIK_keys.DIK_A
+                or dik == DIK_keys.DIK_S or dik == DIK_keys.DIK_D
+                or dik == DIK_keys.DIK_SPACE then
+                self:Cancel()
+                return true
+            end
+        else
+            if dik == DIK_keys.DIK_TAB then self:NextPage(); return true end
+            for i = 1, 8 do
+                if dik == DIK_keys["DIK_" .. i] then self:ChooseSlot(i); return true end
+            end
+        end
+    end
+    return CUIScriptWnd.OnKeyboard(self, dik, event)
+end
+
+local function open_menu()
+    if not db.actor or not db.actor:alive() then
+        log("Menu blocked: actor unavailable")
+        return
+    end
+    if db.actor:is_talking() then
+        log("Menu blocked: dialogue")
+        return
+    end
+    -- on_key_press is already gated by the engine's KEYS_UNLOCK.
+    -- main_hud_shown also depends on HUD/zoom flags unrelated to our dialog.
+    if not GUI then GUI = ZAWindow() end
+    if GUI:IsShown() then return end
+    GUI.group_id=nil
+    GUI.page_index=0
+    GUI:SetPlaying(false)
+    GUI.open_key = tonumber(options("key", (DIK_keys.DIK_I or 23)))
+    GUI.open_key_released = false
+    GUI.input_ready_at = time_global() + 250
+    GUI:ShowDialog(true)
+    play_menu_sound("open")
+    Register_UI("ZAWindow", "zone_actions")
+    log("Menu opened; shown=" .. tostring(GUI:IsShown()))
+end
+
+function on_key_press(key)
+    if scene and scene.menu_suspended then return end
+    if quick_exit then return end
+    if is_exit_key(key) then
+        if shift_held() then request_quick_exit() else request_normal_exit() end
+        return
+    end
+    if tonumber(key) ~= tonumber(options("key", (DIK_keys.DIK_I or 23))) then return end
+    log("Menu key received: " .. tostring(key))
+    if scene then
+        GUI:TogglePhrases()
+        return
+    end
+    local ok, err = pcall(open_menu)
+    if not ok then
+        log("MENU ERROR: " .. tostring(err))
+        if GUI then pcall(function() GUI:Close() end); GUI = nil end
+        if news_manager then
+            pcall(function()
+                news_manager.send_tip(db.actor, "Zone Actions: menu error; see [ZoneActions] in log", nil, nil, 7000)
+            end)
+        end
+    end
+end
+
+function reset()
+    native_radiation_hit=false
+    speech_faction=nil
+    speech_profile=nil
+    visual_cache_name=nil;visual_cache_value=nil
+    if zone_actions_folklore then zone_actions_folklore.reset() end
+    reaction_combat_at=0;reaction_combat_value=false
+    if zone_actions_reactions then zone_actions_reactions.reset() end
+    if zone_actions_olr then zone_actions_olr.reset() end
+    psy_voice.next_poll=0
+    if thought_ui then thought_ui:HideThought() end
+    thoughts={next_poll=0,wet=nil,next_at=0,quiet_until=0}
+    hit_voice={next_at=0,pending=nil}
+    distress_until=0
+    panic_voice={critical=false,next_at=0}
+    if exit_ui then exit_ui:HideArc() end
+    combat_voice={next_at=0,last_shot=nil,burst_at=0,shots=0}
+    stop_voice()
+    if menu_sound then pcall(function() menu_sound:stop() end); menu_sound = nil end
+    if GUI then GUI:Close() else stop() end
+end
+
+function save_voice_state(saved)
+    reset()
+    if type(saved)=="table" then
+        saved.zone_actions_psy_cooldown=math.max(0,psy_voice.next_at-time_global())
+    end
+end
+
+function load_voice_state(saved)
+    reset()
+    local remaining=type(saved)=="table" and tonumber(saved.zone_actions_psy_cooldown) or 0
+    if not remaining or remaining~=remaining then remaining=0 end
+    psy_voice.next_at=time_global()+math.max(0,math.min(256000,remaining))
+end
+
+function on_main_menu_return()
+    if scene and scene.menu_suspended then scene.menu_return_requested=true end
+end
+
+function on_option_change()
+    update_voice_faction()
+    update_va_compatibility(true)
+    local language=translate("ui_language")
+    if language==displayed_text_language then return end
+    displayed_text_language=language
+    -- Do not mix two encodings/languages in a partially revealed thought.
+    -- Let the normal event timers select the next thought; do not replay events.
+    if thought_ui and thought_ui.active then thought_ui:HideThought() end
+    if GUI then
+        GUI.cancel:TextControl():SetText(translate("cancel"))
+        GUI.status:TextControl():SetText(translate(scene and not GUI.phrase_menu and "playing" or "hint"))
+        if GUI:IsShown() and (not scene or GUI.phrase_menu) then GUI:RefreshPage() end
+    end
+end
+
+function on_game_start()
+    update_va_compatibility(true)
+    RegisterScriptCallback("on_option_change", on_option_change)
+    RegisterScriptCallback("main_menu_on_quit", on_main_menu_return)
+    log("0.1.108 registering callbacks")
+    RegisterScriptCallback("on_key_press", on_key_press)
+    RegisterScriptCallback("actor_on_update", actor_on_update)
+    RegisterScriptCallback("actor_on_weapon_fired", actor_on_weapon_fired)
+    RegisterScriptCallback("actor_on_hit_callback", actor_on_hit_callback)
+    RegisterScriptCallback("actor_on_before_hit", actor_on_before_hit)
+    RegisterScriptCallback("actor_on_interaction", actor_on_interaction)
+    RegisterScriptCallback("actor_on_net_destroy", reset)
+    RegisterScriptCallback("save_state", save_voice_state)
+    RegisterScriptCallback("load_state", load_voice_state)
+    RegisterScriptCallback("actor_on_first_update", actor_on_first_update)
+    RegisterScriptCallback("on_before_mouse_move", on_before_mouse_move)
+    RegisterScriptCallback("on_mouse_wheel", on_mouse_wheel)
+    local ok,err=pcall(connect_gamma_damage)
+    if not ok then log("GAMMA damage compatibility error: "..tostring(err)) end
+end
+
+function actor_on_first_update()
+    update_va_compatibility(true)
+    local bridge_ok,bridge_err=pcall(connect_gamma_damage)
+    if not bridge_ok then log("GAMMA damage compatibility error: "..tostring(bridge_err)) end
+    update_voice_faction()
+    on_option_change()
+    log("0.1.108 actor ready; menu key=" .. tostring(options("key", (DIK_keys.DIK_I or 23))))
+end

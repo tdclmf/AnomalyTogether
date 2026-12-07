@@ -1,0 +1,132 @@
+-- Guide jobs (tasks_guide): the host runs the one job and its timers; the player who took it is the one its fines belong to, and its marks are shared map spots.
+
+local SPOT = "secondary_task_location"
+local OLD_activate = tasks_guide.activate
+local OLD_clear = tasks_guide.clear
+local OLD_squad_on_npc_death = tasks_guide.squad_on_npc_death
+
+-- the stalker the offer's mark sits on is the one who announced it, not a later squad commander
+local function offer_npc_id()
+    local squad_id = tasks_guide.guid.squad_id
+    if not squad_id then return end
+    local squad = alife_object(squad_id)
+    -- the offered squad may be long gone and its id given to another object, which has no commander
+    return zzz_tasks_guide and zzz_tasks_guide.previous_task or squad and squad.commander_id and squad:commander_id()
+end
+
+local function discard_offer()
+    local id = offer_npc_id()
+    if id then level.map_remove_object_spot(id, SPOT) end
+    tasks_guide.guid = {}
+    tasks_guide.d_v("guid")
+end
+
+local function check_offer()
+    local id = offer_npc_id()
+    if not id then return end
+    local npc = alife_object(id)
+    if not npc or not npc:alive() then discard_offer() end
+end
+
+local function offer_on_unregister(object)
+    local id = offer_npc_id()
+    if id and (object.id == id or object.id == tasks_guide.guid.squad_id) then discard_offer() end
+end
+
+-- the stock end of a job without its fines
+local function release()
+    local squad = alife_object(tasks_guide.curr_guid.squad_id)
+    if squad then utils_obj.execute_script_on_squad(squad, axr_companions.remove_from_actor_squad) end
+    tasks_guide.clear()
+end
+
+local function on_player_died(actor_id)
+    if tasks_guide.l_v("coop_taker", -1) == actor_id then release() end
+end
+
+local function on_player_joined(id)
+    if not tasks_guide.curr_guid.squad_id then CoopManager:Players()[id]:disable_info_portion("guider_start") end
+end
+
+-- the job's timers and the escort's death run on the host's update; their fines belong to the taker, and a taker who has left is not fined: the job lapses
+local function as_taker(fn, lapse)
+    return function(...)
+        local id = tasks_guide.l_v("coop_taker", -1)
+        local taker = CoopManager:Players()[id]
+        if taker then return IRunAs(taker, nil, fn, ...) end
+        if id ~= -1 then return lapse(...) end
+        return fn(...)
+    end
+end
+
+-- the escort's cancel phrase calls tasks_guide.fail, which the provider never defines: the escort leaves and the speaker pays for the broken deal
+local function fail(first, second)
+    local squad = get_object_squad(dialogs.who_is_npc(first, second))
+    if not squad or squad.id ~= tasks_guide.curr_guid.squad_id then return end
+    game_statistics.increment_reputation(-500)
+    release()
+end
+
+local function send_tip(_, ...)
+    for _, player in pairs(CoopManager:Players()) do
+        IRunAs(player, nil, news_manager.send_tip, player, ...)
+    end
+end
+
+-- Tasks Guide Spot marks the offer with the text of the last news tip of any kind: a run that sent no offer must not mark a stalker with a chat line
+local shared_prepare
+
+local function prepare_follower(...)
+    if zzz_tasks_guide then zzz_tasks_guide.str = nil end
+    return shared_prepare(...)
+end
+
+-- the dialog runs as the speaking player, who becomes the job's taker
+local function activate(...)
+    local id = offer_npc_id()
+    if id then level.map_remove_object_spot(id, SPOT) end
+    OLD_activate(...)
+    tasks_guide.s_v("coop_taker", db.actor:id())
+    local squad_id = tasks_guide.curr_guid.squad_id
+    if squad_id then MPMain_Sim_STOGETHER.SetFollowAnchor(db.actor:id(), squad_id) end
+end
+
+-- whoever ends the job, the info that opens its phrases is taken from every player: there is one job
+local function clear(...)
+    local squad_id = tasks_guide.curr_guid.squad_id
+    if squad_id then MPMain_Sim_STOGETHER.SetFollowAnchor(nil, squad_id) end
+    OLD_clear(...)
+    tasks_guide.d_v("coop_taker")
+    for _, player in pairs(CoopManager:Players()) do
+        player:disable_info_portion("guider_start")
+    end
+end
+
+function Patch()
+    if not tasks_guide.fail_partial_late or not IIsHost() then return end
+    tasks_guide.fail = fail
+    tasks_guide.activate, tasks_guide.clear = activate, clear
+    -- every news of the job reaches every player, in their own language: the lines of the offer and of the late fine keep the string ids
+    tasks_guide.news_manager = setmetatable({ send_tip = send_tip }, { __index = news_manager })
+    for _, name in ipairs({ "prepare_follower", "fail_partial_late" }) do
+        local old = tasks_guide[name]
+        tasks_guide[name] = function(...) return ISharedText(old, ...) end
+    end
+    shared_prepare, tasks_guide.prepare_follower = tasks_guide.prepare_follower, prepare_follower
+    -- the provider's timers call these fields by name (fCall)
+    tasks_guide.fail_partial_late = as_taker(tasks_guide.fail_partial_late, release)
+    tasks_guide.fail_complete_late = as_taker(tasks_guide.fail_complete_late, release)
+    local contract_on_npc_death = as_taker(OLD_squad_on_npc_death, function(squad)
+        if squad and squad.id == tasks_guide.curr_guid.squad_id and squad:npc_count() == 1 then tasks_guide.clear() end
+    end)
+    local function squad_on_npc_death(squad, npc, ...)
+        if npc and npc.id == offer_npc_id() then discard_offer() end
+        return contract_on_npc_death(squad, npc, ...)
+    end
+    RegisterScriptCallback("actor_on_first_update", check_offer)
+    RegisterScriptCallback("server_entity_on_unregister", offer_on_unregister)
+    RegisterScriptCallback("coop_player_died", on_player_died)
+    RegisterScriptCallback("coop_player_joined", on_player_joined)
+    UnregisterScriptCallback("squad_on_npc_death", OLD_squad_on_npc_death)
+    RegisterScriptCallback("squad_on_npc_death", squad_on_npc_death)
+end

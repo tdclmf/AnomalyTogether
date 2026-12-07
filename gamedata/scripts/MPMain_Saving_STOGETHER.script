@@ -1,0 +1,82 @@
+-- Saving: a peer cannot write a save, so it asks the host; the host's save only goes through when every player passes the stock campfire-only rule.
+
+local RESULT_TEXTS = {
+    [1] = "st_coop_save_disabled", [2] = "st_coop_save_unsafe", [3] = "st_coop_save_not_ready",
+    [4] = "st_coop_save_cooldown", [5] = "st_coop_save_rejected",
+}
+
+local OLD_quick_save = level_input.action_quick_save
+
+-- ENGINE
+
+-- the engine has checked that the player is connected and alive; this is the gameplay rule
+function actor_can_save(actor)
+    if actor:get_current_holder() then
+        return false
+    end
+    if not alife_storage_manager.get_state().enable_campfire_mode or not level_weathers.valid_levels[level.name()] then
+        return true
+    end
+    return not IRunAs(actor, nil, bind_campfire.check_no_nearby_campfire)
+end
+
+function perform_requested_save()
+    if not IIsHost() or not db.actor or not db.actor:alive() then return false end
+    local flags = { ret = false }
+    SendScriptCallback("on_before_save_input", flags, 2, game.translate_string("st_ui_save"))
+    if flags.ret then return false end
+    -- Native requested saves may arrive while the host inventory is open; retain the stock callbacks and file rotation.
+    local force_pause = not device():is_paused()
+    if force_pause then device():pause(true) end
+    local files = getFS():file_list_open_ex("$game_saves$", bit_or(FS.FS_ListFiles, FS.FS_RootOnly), "*" .. ui_load_dialog.saved_game_extension)
+    local increment = 0
+    files:Sort(FS.FS_sort_by_modif_down)
+    for index = 0, files:Size() - 1 do
+        local number = tonumber(files:GetAt(index):NameFull():lower():match("quicksave_(%d+)"))
+        if number then increment = number; break end
+    end
+    increment = increment >= ui_options.get("other/quicksave_cnt") and 1 or increment + 1
+    exec_console_cmd("save " .. (user_name() or "") .. " - quicksave_" .. increment)
+    if force_pause then device():pause(false) end
+    return true
+end
+
+-- the engine calls this on the host once a save has been written; a mod that must not act on a refused save waits for it
+function on_save_completed(name)
+    SendScriptCallback("coop_save_completed", name)
+end
+
+function on_save_result(status, text)
+    if status == 0 then
+        local hud = get_hud()
+        hud:RemoveCustomStatic("game_saved")
+        hud:AddCustomStatic("game_saved", true):wnd():TextControl():SetText(game.translate_string("st_game_saved") .. ": " .. text)
+    else
+        news_manager.send_tip(db.actor, game.translate_string(RESULT_TEXTS[status]) .. (text ~= "" and ": " .. text or ""), nil, nil, 5000)
+    end
+end
+
+-- PEER REQUESTS
+
+local function quick_save(...)
+    if IIsHost() then
+        return OLD_quick_save(...)
+    end
+    CoopManager:request_save()
+    return true
+end
+
+-- the save button of the main menu builds a save dialog; a peer asks the host instead, and the host is refused by the native gate
+local function on_before_save_input(flags)
+    if not IIsHost() then
+        CoopManager:request_save()
+        flags.ret = true
+    elseif not CoopManager:check_save_input() then
+        flags.ret = true
+    end
+end
+
+function Patch()
+    level_input.action_quick_save = quick_save
+    RegisterScriptCallback("on_before_save_input", on_before_save_input)
+end

@@ -1,0 +1,43 @@
+-- Magazine attachments: a pouch or a speed loader is made and spent by its player in his own pack; the fitting record goes to the host with the outfit or weapon.
+
+local OLD_remove_pouch = mag_pouches and mag_pouches.remove_pouch
+local OLD_install_pouch = mag_pouches and mag_pouches.install_pouch
+local OLD_remove_loader = speed_loaders and speed_loaders.remove_loader
+local OLD_install_loader = speed_loaders and speed_loaders.install_loader
+
+function Patch()
+    if not mag_pouches or not speed_loaders then return end
+    MPMain_Items_STOGETHER.Declare("pouch", function(item)
+        if IsOutfit(item) then return { fitting = mag_pouches.pouches[item:id()] or false } end
+    end, function(item, record)
+        mag_pouches.pouches[item:id()] = record.fitting or nil
+        mag_pouches.adjust_weight(item)
+        mag_pouches.check_power()
+    end)
+    MPMain_Items_STOGETHER.Declare("loader", function(item)
+        if IsWeapon(item) then return { fitting = speed_loaders.speed_loaders[item:id()] or false } end
+    end, function(item, record)
+        speed_loaders.speed_loaders[item:id()] = record.fitting or nil
+        speed_loaders.adjust_weight(item)
+        speed_loaders.check_power()
+    end)
+    -- registered drag/drop and action functors resolve these fields when the player chooses the fitting
+    mag_pouches.remove_pouch = function(item)
+        OLD_remove_pouch(item)
+        item:net_sync()
+    end
+    mag_pouches.install_pouch = function(part, item)
+        OLD_install_pouch(part, item)
+        local outfit = item or db.actor:item_in_slot(7)
+        if outfit then outfit:net_sync() end
+    end
+    speed_loaders.remove_loader = function(item)
+        OLD_remove_loader(item)
+        item:net_sync()
+    end
+    speed_loaders.install_loader = function(part, item)
+        OLD_install_loader(part, item)
+        local weapon = item or item_weapon.get_weapon_slot()
+        if weapon then weapon:net_sync() end
+    end
+end

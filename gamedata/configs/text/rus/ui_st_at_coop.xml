@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+	<string id="st_at_reviving"><text>ПОДНИМАЕМ</text></string>
+	<string id="st_at_revive_action"><text>ПОДНЯТЬ</text></string>
+	<string id="st_at_hold"><text>Удерживайте</text></string>
+	<string id="st_at_news_downed"><text>%s тяжело ранен, нужна помощь!</text></string>
+	<string id="st_at_downed_self"><text>ВЫ РАНЕНЫ</text></string>
+	<string id="st_at_died"><text>%s ПОГИБ</text></string>
+	<string id="st_at_died_body"><text>Отряд возвращается к последнему сохранению.</text></string>
+	<string id="st_at_wipe"><text>ВСЕ РАНЕНЫ</text></string>
+	<string id="st_at_wipe_body"><text>Помочь больше некому.</text></string>
+	<string id="st_at_left"><text>ИГРОК ВЫШЕЛ</text></string>
+	<string id="st_at_reload_in"><text>Перезагрузка через %d с</text></string>
+	<string id="ui_mm_at_join"><text>Присоединиться</text></string>
+	<string id="st_at_options_host_owned"><text>Эти настройки принадлежат хосту и не меняются здесь. В этой сессии действуют значения хоста.</text></string>
+	<!-- captions of stock message_box_direct_ip, undefined by stock text tables -->
+	<string id="mm_mp_host_port"><text>Адрес</text></string>
+	<string id="mm_mp_password"><text>Пароль</text></string>
+	<string id="st_at_discord_alive"><text>Жив</text></string>
+	<string id="st_at_discord_wounded"><text>Ранен</text></string>
+	<string id="st_at_give_item"><text>Передать</text></string>
+	<string id="st_at_give_money"><text>Передать деньги</text></string>
+	<string id="st_at_money_title"><text>ПЕРЕДАЧА ДЕНЕГ</text></string>
+	<string id="st_at_money_balance"><text>Доступно: %s RU</text></string>
+	<string id="st_at_money_amount"><text>Сумма:</text></string>
+	<string id="st_at_money_send"><text>Передать</text></string>
+	<string id="st_at_money_cancel"><text>Отмена</text></string>
+	<string id="st_at_money_nobody"><text>Нет других живых игроков в сети.</text></string>
+	<string id="st_at_money_bad_amount"><text>Введите сумму от 1 до доступного остатка.</text></string>
+	<string id="st_at_gave_item"><text>%s - передан игроку %s</text></string>
+	<string id="st_at_got_item"><text>%s - получен от игрока %s</text></string>
+	<string id="st_at_give_some"><text>Передать часть</text></string>
+	<string id="st_at_stack_title"><text>ПЕРЕДАЧА ПРЕДМЕТОВ</text></string>
+	<string id="st_at_stack_size"><text>%s - в стопке: %s</text></string>
+	<string id="st_at_stack_amount"><text>Количество:</text></string>
+	<string id="st_at_stack_bad_amount"><text>Введите количество от 1 до размера стопки.</text></string>
+	<string id="st_at_items_count"><text>%s x%s</text></string>
+	<string id="st_at_gave_money"><text>%s RU - передано игроку %s</text></string>
+	<string id="st_at_got_money"><text>%s RU - получено от игрока %s</text></string>
+	<string id="st_at_join_esc_hint"><text>Esc - отмена подключения</text></string>
+	<string id="st_at_host_closed"><text>Соединение с хостом потеряно.</text></string>
+</string_table>

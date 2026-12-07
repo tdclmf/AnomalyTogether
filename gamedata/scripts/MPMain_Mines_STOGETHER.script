@@ -1,0 +1,79 @@
+-- MPMain_Mines_STOGETHER: a mine (txr_mines) is a world object and its record is the host's; the host plants for the player who asks, any player sets it off, its kills go to whoever planted it, and each machine reads a copy of the record for its prompts.
+
+local OLD_plant = txr_mines.plant_bomb
+local OLD_before_hit = txr_mines.npc_on_before_hit
+
+-- HOST
+
+-- the mine a plant just added is the one without an owner, and the player the plant runs as is its owner; a mod that plants its own way calls this after
+function PublishMines()
+    for id, data in pairs(txr_mines._mines) do
+        if not data.owner then
+            data.owner = db.actor:id()
+            OnICustomScriptAction("MPMain_Mines_STOGETHER", "OnMines", ISerialize({ { id = id, mode = data.mode, left = data.exp_time - txr_mines.tss(), active = data.active } }), false, 0)
+        end
+    end
+end
+
+local function plant(...)
+    OLD_plant(...)
+    PublishMines()
+end
+
+function OnPlant(data)
+    if not IIsHost() then return end
+    local item = level.object_by_id(data.id)
+    if not item then return end
+    IRunAs(CoopManager:RpcSender(), nil, txr_mines.plant_bomb, item, data.mode, data.delay)
+end
+
+function RequestMines()
+    if not IIsHost() then return end
+    local rows = {}
+    for id, data in pairs(txr_mines._mines) do
+        rows[#rows + 1] = { id = id, mode = data.mode, left = data.exp_time - txr_mines.tss(), active = data.active }
+    end
+    IRpcToActor(CoopManager:RpcSender(), "MPMain_Mines_STOGETHER", "OnMines", ISerialize(rows))
+end
+
+-- the stock hit hands a mine's kill to db.actor, so the kill is run as the player who planted it
+local function npc_on_before_hit(npc, shit, bone_id, flags)
+    local mine = shit.draftsman and txr_mines._mines[shit.draftsman:id()]
+    local owner = mine and CoopManager:Players()[mine.owner]
+    if owner then return IRunAs(owner, nil, OLD_before_hit, npc, shit, bone_id, flags) end
+    return OLD_before_hit(npc, shit, bone_id, flags)
+end
+
+-- the stock update covers npcs, mutants and the host's player
+local function players_near_mines()
+    for id, player in pairs(CoopManager:Players()) do
+        if id ~= db.actor:id() then txr_mines.generic_on_update(player) end
+    end
+end
+
+-- PEER
+
+function OnMines(rows)
+    if IIsHost() then return end
+    for _, row in ipairs(rows) do
+        -- each machine counts game seconds from its own start, so the time left is what travels
+        txr_mines._mines[row.id] = { mode = row.mode, exp_time = txr_mines.tss() + row.left, active = row.active }
+    end
+end
+
+local function request_plant(item, mode, delay)
+    OnICustomScriptAction("MPMain_Mines_STOGETHER", "OnPlant", ISerialize({ id = item:id(), mode = mode, delay = delay }), true, 0)
+end
+
+function Patch()
+    if IIsHost() then
+        txr_mines.plant_bomb = plant
+        UnregisterScriptCallback("npc_on_before_hit", OLD_before_hit)
+        RegisterScriptCallback("npc_on_before_hit", npc_on_before_hit)
+        RegisterScriptCallback("actor_on_update", throttle(players_near_mines, 50))
+        return
+    end
+    txr_mines.plant_bomb = request_plant
+    RegisterScriptCallback("actor_on_update", txr_mines.periodic_clean)
+    RegisterScriptCallback("coop_alife_ready", function() OnICustomScriptAction("MPMain_Mines_STOGETHER", "RequestMines", "", true, 0) end)
+end

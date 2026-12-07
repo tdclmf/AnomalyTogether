@@ -1,0 +1,578 @@
+-- MPMain_Logic_STOGETHER: object logic (NPCs, restrictors, physic objects, traders) runs on the host for every player; a peer is told the active section and runs only what concerns its own actor and screen.
+
+local OLD_multi_choice = ui_dyn_msg_box.multi_choice
+local OLD_switch = xr_logic.try_switch_to_another_section
+local OLD_switch_to_section = xr_logic.switch_to_section
+local OLD_initialize_obj = xr_logic.initialize_obj
+local OLD_determine_section = xr_logic.determine_section_to_activate
+local OLD_invulnerability = stalker_generic.is_need_invulnerability
+local OLD_facer_execute = xrs_facer.action_facer.execute
+local OLD_mgun_update = ph_minigun.action_mgun.update
+local OLD_cutscene_zone_enter = sr_cutscene.action_cutscene.zone_enter
+local OLD_code_receive = ph_code.codepad.OnNumberReceive
+
+local LOGIC = ini_file("coop_logic.ltx")
+local PLAYER_EFFECTS = utils_data.collect_section(LOGIC, "player_effects", true)
+AUDIENCE_RADIUS = LOGIC:r_float("settings", "audience_radius")
+local LOGIC_STYPES = { [modules.stype_item] = true, [modules.stype_restrictor] = true, [modules.stype_trader] = true }
+local HOST_ID = 0
+
+local pending = {} -- host: player id -> the actions of the wish box that player has open
+local audiences = {} -- host: object id -> ids of the players who watch its cutscene
+local sent = {} -- peer: object id -> signals already passed to the host in the object's current section
+local tutorials = {} -- host: object id -> its logic showed a tutorial to its audience and has not stopped it
+local sleep_zones = {} -- restrictor id -> its logic offers sleep; every player shows that prompt by their own position
+local sleep_prompt, next_sleep_prompt = false, 0
+
+-- any: true when the stock body is true for any player; all: only when it is true for all of them.
+-- param: the condition reads its own actor argument.
+-- nearest: only the player nearest the npc counts, because who is an enemy hangs on each player's own faction.
+local CONDITIONS = {
+    actor_enemy = { nearest = true, param = true }, actor_true_enemy = { nearest = true, param = true },
+
+    actor_in_zone = {}, actor_inside_zone = {}, actor_inside_me = { param = true }, actor_near_smart = {},
+    actor_has_weapon = { param = true }, actor_is_safemode = { all = true, param = true, armed = true },
+    actor_see_npc = {}, see_actor = { param = true }, is_minigun_see_actor = { param = true }, actor_alive = {},
+    dist_to_actor_le = { param = true }, dist_to_story_obj_le = {}, distance_to_obj_le = {}, bar_arena_actor_inside = {},
+    bar_arena_actor_fight = {}, hit_by_actor = { param = true }, actor_community = {}, actor_true_community = {},
+    is_actor_from_faction = {}, npc_in_actor_community = {}, actor_goodwill_ge = {}, is_actor_enemy_to_faction = {},
+    is_faction_enemy_to_actor = {}, is_faction_friend_to_actor = {}, quest_npc_enemy_actor = {},
+    -- a story item in a player's pack moves the story on (the underground room that sends Living Legend on to the bar)
+    actor_has_item = {}, actor_has_item_count = {}, actor_nomove_nowpn = {},
+    is_squad_enemy_to_actor = {}, is_squad_friend_to_actor = {},
+
+    actor_dead = { all = true }, actor_out_zone = { all = true }, actor_look_away = { all = true },
+    dist_to_actor_ge = { all = true, param = true }, dist_to_story_obj_ge = { all = true }, distance_to_obj_ge = { all = true },
+    bar_arena_actor_outside = { all = true }, npc_stay_offline = { all = true, param = true },
+    pas_b400_actor_far_forward = { all = true }, pas_b400_actor_far_backward = { all = true },
+    pri_a28_actor_is_far = { all = true, param = true },
+}
+
+-- logic switches that compare one actor (distance, inside) or one zone
+local SWITCH_ACTOR = { on_actor_dist_le = true, on_actor_dist_le_nvis = true, on_actor_dist_ge = true, on_actor_dist_ge_nvis = true,
+    on_actor_inside = true, on_actor_outside = true }
+local SWITCH_ZONE = { on_actor_in_zone = true, on_actor_not_in_zone = true }
+
+local STANCE_EFFECTS = { actor_enemy = xr_effects.actor_enemy, actor_neutral = xr_effects.actor_neutral, actor_friend = xr_effects.actor_friend,
+    lttz_set_squad_enemy_to_actor = xr_effects.lttz_set_squad_enemy_to_actor }
+
+local function contains(ids, id)
+    for _, value in ipairs(ids) do
+        if value == id then return true end
+    end
+end
+
+function IsLevelRestrictor(name)
+    return name:find("space_restric")
+end
+
+-- a spectator and a player whose level is still loading are out of the world: no restrictor holds them, and no condition or effect of object logic asks about them
+function WorldPlayers()
+    local players = {}
+    for id, player in pairs(CoopManager:Players()) do
+        if not CoopManager:is_spectator(id) and not CoopManager:is_loading(id) then players[id] = player end
+    end
+    return players
+end
+
+local function try_switch_to_another_section(npc, st, actor)
+    local per_player = false
+    for _, entry in pairs(st.logic or {}) do
+        if SWITCH_ZONE[entry.name] or SWITCH_ACTOR[entry.name] then
+            per_player = true
+            break
+        end
+    end
+    if MPMain_STOGETHER.run_as_depth > 0 or not per_player then
+        return OLD_switch(npc, st, actor)
+    end
+    local players = WorldPlayers()
+
+    -- Keep the provider's rule order; replaying the entire list for each player would repeat effects and reorder switches.
+    for _, entry in pairs(st.logic) do
+        local name = entry.name
+        local chosen = actor
+        if SWITCH_ACTOR[name] or SWITCH_ZONE[name] then
+            chosen = nil
+            local all = name == "on_actor_dist_ge" or name == "on_actor_dist_ge_nvis"
+                or name == "on_actor_outside" or name == "on_actor_not_in_zone"
+            for _, player in pairs(players) do
+                local matches
+                if name == "on_actor_inside" or name == "on_actor_outside" then
+                    matches = utils_obj.npc_in_zone(player, npc)
+                    if all then matches = not matches end
+                elseif SWITCH_ZONE[name] then
+                    matches = not not MPMain_STOGETHER.ZoneHolds(entry.v1, player)
+                    if all then matches = not matches end
+                else
+                    local distance = distance_between(player, npc)
+                    if all then matches = distance > entry.v1 else matches = distance <= entry.v1 end
+                    if name == "on_actor_dist_le" or name == "on_actor_dist_ge" then
+                        matches = matches and npc:alive() and npc:see(player)
+                    end
+                end
+                if all and not matches then
+                    chosen = nil
+                    break
+                elseif matches and not chosen then
+                    chosen = player
+                end
+            end
+        end
+        if chosen then
+            local view = setmetatable({ logic = { entry } }, { __index = st })
+            local result
+            if SWITCH_ACTOR[name] or SWITCH_ZONE[name] then
+                result = IRunAs(chosen, nil, OLD_switch, npc, view, chosen)
+            else
+                result = OLD_switch(npc, view, chosen)
+            end
+            if result then return result end
+        end
+    end
+    return false
+end
+
+-- an important npc is invulnerable only while it is for every player
+local function is_need_invulnerability(npc)
+    if MPMain_STOGETHER.run_as_depth > 0 then
+        return OLD_invulnerability(npc)
+    end
+    local st = db.storage[npc:id()]
+    if not (st and st.ini and (st.ini:r_string_to_condlist(st.section_logic, "invulnerable") or st.active_section and st.ini:r_string_to_condlist(st.active_section, "invulnerable"))) then
+        return false
+    end
+    for _, player in pairs(CoopManager:Players()) do
+        if not IRunAs(player, nil, OLD_invulnerability, npc) then
+            return false
+        end
+    end
+    return true
+end
+
+-- the camera effect of the facer scheme belongs to the screen of its target player
+local function facer_execute(self)
+    local target_id = load_var(self.object, "facer_target", nil)
+    local target = target_id and db.storage[target_id] and db.storage[target_id].object
+    if not (target and IsPlayer(target:id())) then
+        return OLD_facer_execute(self)
+    end
+    return IRunAs(target, nil, OLD_facer_execute, self)
+end
+
+local function mgun_update(self, delta)
+    if self.st.fire_target == "actor" and self.st.target_id then
+        self.st.target_id = CoopManager:nearest_player(self.object:position())
+    end
+    return OLD_mgun_update(self, delta)
+end
+
+-- HOST
+
+-- the player whose action makes the current section switch: inside IRunAs db.actor is that player
+local function acting_player()
+    return MPMain_STOGETHER.run_as_depth > 0 and db.actor or nil
+end
+
+-- the players near the object, or near the player whose action it answers, and those inside a restrictor
+function Audience(object, anchor)
+    local position = (anchor or object):position()
+    local restrictor = object:is_space_restrictor()
+    local players = {}
+    for _, player in pairs(WorldPlayers()) do
+        local at = player:position()
+        if at:distance_to(position) <= AUDIENCE_RADIUS or restrictor and object:inside(at) then
+            players[#players + 1] = player
+        end
+    end
+    return players
+end
+
+-- every section change of a restrictor, physic object or trader reaches the peers from here
+local function switch_to_section(npc, ini, section)
+    local id = npc:id()
+    local cutscene = utils_data.get_scheme_by_section(section) == "sr_cutscene" and db.storage[id].active_section ~= section
+    local ids
+    if cutscene then
+        ids = {}
+        for _, player in ipairs(Audience(npc, acting_player())) do ids[#ids + 1] = player:id() end
+        audiences[id] = ids
+    end
+    if not OLD_switch_to_section(npc, ini, section) then
+        return false
+    end
+    if not cutscene then audiences[id] = nil end
+    if LOGIC_STYPES[db.storage[id].stype] then
+        OnICustomScriptAction("MPMain_Logic_STOGETHER", "OnSection", ISerialize({ id = id, section = section, audience = ids }), false, 0)
+    end
+    return true
+end
+
+-- the section an object starts in reaches the peers like a switch: stock initialize_obj activates it without switch_to_section
+local function initialize_obj(obj, st, loaded, actor, stype)
+    if not LOGIC_STYPES[stype] then return OLD_initialize_obj(obj, st, loaded, actor, stype) end
+    -- a cutscene section starts its zone_enter inside the activation, so its audience is known before
+    local id, ids = obj:id(), {}
+    for _, player in ipairs(Audience(obj)) do ids[#ids + 1] = player:id() end
+    audiences[id] = ids
+    OLD_initialize_obj(obj, st, loaded, actor, stype)
+    local section = st.active_section
+    if not (section and utils_data.get_scheme_by_section(section) == "sr_cutscene") then
+        audiences[id], ids = nil, nil
+    end
+    if section then
+        OnICustomScriptAction("MPMain_Logic_STOGETHER", "OnSection", ISerialize({ id = id, section = section, audience = ids }), false, 0)
+    end
+end
+
+-- the effects named in coop_logic.ltx act on a player's screen or position: each player of the audience runs them, not the host
+local senders = {}
+
+local function player_effect(name)
+    return function(actor, npc, p)
+        if npc and name == "run_tutorial" and p[1] == "tutorial_sleep" then
+            tutorials[npc:id()] = true
+            if not sleep_zones[npc:id()] then
+                CoopManager:rpc_all("MPMain_Logic_STOGETHER", "OnSleepZones", ISerialize({ ids = { npc:id() } }))
+            end
+            return
+        elseif npc and name == "stop_tutorial" and sleep_zones[npc:id()] then
+            tutorials[npc:id()] = nil
+            return
+        end
+        local players
+        local st = npc and db.storage[npc:id()]
+        if st and LOGIC_STYPES[st.stype] then
+            players = Audience(npc, acting_player())
+            -- a level restrictor moves whoever walked into it, not the bystanders who share its screen effects
+            if name == "sr_teleport" and IsLevelRestrictor(npc:name()) then
+                local inside = {}
+                for _, player in ipairs(players) do
+                    if utils_obj.npc_in_zone(player, npc) then inside[#inside + 1] = player end
+                end
+                players = inside
+            end
+        elseif MPMain_STOGETHER.run_as_depth > 0 then
+            players = { db.actor }
+        elseif npc then
+            players = { CoopManager:nearest_player_obj(npc:position()) }
+        else
+            players = { db.actor }
+        end
+        local args = ISerialize({ fn = name, id = npc and npc:id(), p = p })
+        for _, player in ipairs(players) do
+            IRpcToActor(player, "MPMain_Logic_STOGETHER", "OnPlayerEffect", args)
+        end
+        if npc and name == "run_tutorial" then tutorials[npc:id()] = true
+        elseif npc and name == "stop_tutorial" then tutorials[npc:id()] = nil end
+    end
+end
+
+-- the tutorial an object's logic showed runs on its audience's machines; the logic that waits for its end asks here
+local function has_active_tutorial(actor, npc)
+    return game.has_active_tutorial() or npc ~= nil and tutorials[npc:id()] == true
+end
+
+-- the host's logic waits for the signal of this stop as well as the audience's machines that play the cutscene
+local function stop_sr_cutscene(actor, npc, p)
+    xr_effects.stop_sr_cutscene(actor, npc, p)
+    for _, id in ipairs(audiences[npc:id()] or {}) do
+        local player = CoopManager:Players()[id]
+        if player then
+            IRpcToActor(player, "MPMain_Logic_STOGETHER", "OnPlayerEffect", ISerialize({ fn = "stop_sr_cutscene", id = npc:id(), p = p }))
+        end
+    end
+end
+
+-- a player outside the audience of the cutscene does not see it, and the scheme waits for a signal from the ones who do
+local function cutscene_zone_enter(self)
+    local audience = audiences[self.object:id()]
+    if audience and not contains(audience, HOST_ID) then
+        return
+    end
+    if MPMain_STOGETHER.run_as_depth > 0 then
+        return IRunAs(level.object_by_id(HOST_ID), nil, OLD_cutscene_zone_enter, self)
+    end
+    return OLD_cutscene_zone_enter(self)
+end
+
+local function press(id, scheme, key, asker)
+    local st = db.storage[id] and db.storage[id][scheme]
+    local object = level.object_by_id(id)
+    if not (st and object and st.ini and st[key]) then
+        return
+    end
+    IRunAs(asker, object, function()
+        xr_logic.switch_to_section(object, st.ini, xr_logic.pick_section_from_condlist(asker, object, st[key].condlist))
+    end)
+end
+
+function OnDoorRequest(data)
+    if not IIsHost() then return end
+    press(data.id, "ph_door", "on_use", CoopManager:RpcSender())
+end
+
+-- a stash or box with an on_use rule of its own (ph_idle, e.g. the Fanatic's stash) is opened where the player is; its rule is the host's
+function OnUseRequest(data)
+    if not IIsHost() then return end
+    press(data.id, "ph_idle", "on_use", CoopManager:RpcSender())
+end
+
+function OnButtonRequest(data)
+    if not IIsHost() then return end
+    press(data.id, "ph_button", "on_press", CoopManager:RpcSender())
+end
+
+function OnCodeRequest(data)
+    if not IIsHost() then return end
+    local object, st = level.object_by_id(data.id), db.storage[data.id]
+    if not object or not st or not st.ph_code then return end
+    -- Keep both provider condlist forms and its effect-only return semantics instead of reimplementing them.
+    return IRunAs(CoopManager:RpcSender(), object, ph_code.codepad.OnNumberReceive, { object = object, st = st.ph_code }, data.text)
+end
+
+function OnRequestSections()
+    if not IIsHost() then return end
+    local rows = {}
+    for id, st in pairs(db.storage) do
+        if LOGIC_STYPES[st.stype] and st.active_section and not audiences[id] then
+            rows[#rows + 1] = { id = id, section = st.active_section }
+        end
+    end
+    IRpcToActor(CoopManager:RpcSender(), "MPMain_Logic_STOGETHER", "OnSections", ISerialize({ rows = rows }))
+    local ids = {}
+    for id in pairs(sleep_zones) do ids[#ids + 1] = id end
+    IRpcToActor(CoopManager:RpcSender(), "MPMain_Logic_STOGETHER", "OnSleepZones", ISerialize({ ids = ids }))
+end
+
+-- a signal raised by a presentation on a peer (cameff_end, particle_end) is the host logic's to act on
+function OnSignal(data)
+    if not IIsHost() then return end
+    local st = db.storage[data.id]
+    local scheme = st and st.active_scheme and st[st.active_scheme]
+    if scheme and scheme.signals and st.active_section == data.section then
+        scheme.signals[data.name] = true
+    end
+end
+
+-- PLAYER (the machine of an audience member)
+
+function OnPlayerEffect(data)
+    xr_effects[data.fn](db.actor, data.id and level.object_by_id(data.id), data.p)
+end
+
+-- SLEEP PROMPT (every machine, for its own player)
+
+function OnSleepZones(data)
+    for _, id in ipairs(data.ids) do sleep_zones[id] = true end
+end
+
+local function in_sleep_zone()
+    local position = db.actor:position()
+    for id in pairs(sleep_zones) do
+        local zone = level.object_by_id(id)
+        if zone and zone:inside(position) then return true end
+    end
+end
+
+local function update_sleep_prompt()
+    local now = time_global()
+    if now < next_sleep_prompt then return end
+    next_sleep_prompt = now + 200
+    local wanted = db.actor:alive() and not CoopManager:is_downed(AC_ID) and not has_alife_info("actor_is_sleeping")
+        and not (ui_sleep_dialog.GUI and ui_sleep_dialog.GUI:IsShown())
+        and not level.get_target_obj() and in_sleep_zone()
+    -- the use key closes the tutorial by itself
+    if sleep_prompt and not game.has_active_tutorial() then sleep_prompt = false end
+    if wanted and not game.has_active_tutorial() then
+        game.start_tutorial("tutorial_sleep")
+        sleep_prompt = true
+    elseif sleep_prompt and not wanted then
+        game.stop_tutorial()
+        sleep_prompt = false
+    end
+end
+
+-- PEER
+
+local function apply_section(id, section)
+    local object, st = level.object_by_id(id), db.storage[id]
+    sent[id] = nil
+    if object and st and st.ini then
+        OLD_switch_to_section(object, st.ini, section)
+        return
+    end
+    -- the scheme is configured from the object's update, which can come after the host's section
+    db.offline_objects[id] = db.offline_objects[id] or {}
+    db.offline_objects[id].active_section = section
+end
+
+function OnSection(data)
+    if IIsHost() then return end
+    if data.audience and not contains(data.audience, AC_ID) then return end
+    apply_section(data.id, data.section)
+end
+
+function OnSections(data)
+    if IIsHost() then return end
+    for _, row in ipairs(data.rows) do
+        apply_section(row.id, row.section)
+    end
+end
+
+-- the peer does not choose the section an object starts in: it takes the one the host sent, and has none until it comes
+local function determine_section(npc, ini, section_logic, actor)
+    local id = npc:id()
+    if not LOGIC_STYPES[db.storage[id].stype] then return OLD_determine_section(npc, ini, section_logic, actor) end
+    local held = db.offline_objects[id]
+    local section = held and held.active_section
+    if held then held.active_section = nil end
+    return section or "nil"
+end
+
+-- the peer switches nothing itself; what its schemes raise reaches the host, once per signal and section
+local function forward_signals(npc, st)
+    local id = npc:id()
+    if not LOGIC_STYPES[db.storage[id].stype] then
+        return false
+    end
+    for name, raised in pairs(st.signals or {}) do
+        if raised and not (sent[id] and sent[id][name]) then
+            sent[id] = sent[id] or {}
+            sent[id][name] = true
+            OnICustomScriptAction("MPMain_Logic_STOGETHER", "OnSignal", ISerialize({ id = id, name = name, section = db.storage[id].active_section }), true, 0)
+        end
+    end
+    return false
+end
+
+-- WISH
+
+-- the wish box of a peer's wish opens on the peer's screen
+local function multi_choice(actions, ...)
+    local player = db.actor
+    if player:id() == 0 then return OLD_multi_choice(actions, ...) end
+    pending[player:id()] = actions
+    IRpcToActor(player, "MPMain_Logic_STOGETHER", "OnWishBox", ISerialize({ choices = { ... } }))
+end
+
+function OnWishChosen(data)
+    if not IIsHost() then return end
+    local player = CoopManager:RpcSender()
+    local action = pending[player:id()] and pending[player:id()][data.index]
+    pending[player:id()] = nil
+    if not action then return end
+    IRunAs(player, nil, action)
+end
+
+function OnWishBox(data)
+    local actions = {}
+    for index in ipairs(data.choices) do
+        actions[index] = function()
+            OnICustomScriptAction("MPMain_Logic_STOGETHER", "OnWishChosen", ISerialize({ index = index }), true, 0)
+        end
+    end
+    ui_dyn_msg_box.multi_choice(actions, unpack(data.choices))
+end
+
+function Patch()
+    RegisterScriptCallback("actor_on_net_destroy", function()
+        pending, audiences, sent, tutorials, sleep_zones = {}, {}, {}, {}, {}
+        sleep_prompt, next_sleep_prompt = false, 0
+    end)
+    RegisterScriptCallback("actor_on_update", update_sleep_prompt)
+
+    if not IIsHost() then
+        xr_logic.try_switch_to_another_section = forward_signals
+        xr_logic.switch_to_section = RETURN_FALSE
+        xr_logic.determine_section_to_activate = determine_section
+        -- the name xr_effects inside xr_logic: a peer runs no effect of a condition list
+        xr_logic.xr_effects = setmetatable({}, { __index = function() return NOP end })
+
+        -- A peer only asks for a door, a button or a code; the host's section reaches it.
+        ph_door.action_door.try_switch = function(self)
+            if self.st.on_use then
+                OnICustomScriptAction("MPMain_Logic_STOGETHER", "OnDoorRequest", ISerialize({ id = self.object:id() }), true, 0)
+            end
+            return false
+        end
+        -- a walking npc opens doors through the same use callback, and the door it opens is the host's
+        ph_door.try_to_open_door, ph_door.try_to_close_door = NOP, NOP
+        ph_button.ph_button.try_switch = function(self)
+            if self.st.on_press then
+                OnICustomScriptAction("MPMain_Logic_STOGETHER", "OnButtonRequest", ISerialize({ id = self.object:id() }), true, 0)
+            end
+            return false
+        end
+        ph_code.codepad.OnNumberReceive = function(self, text)
+            if text == "" then
+                return OLD_code_receive(self, text)
+            end
+            OnICustomScriptAction("MPMain_Logic_STOGETHER", "OnCodeRequest", ISerialize({ id = self.object:id(), text = tostring(text) }), true, 0)
+        end
+        RegisterScriptCallback("actor_on_first_update", function()
+            OnICustomScriptAction("MPMain_Logic_STOGETHER", "OnRequestSections", "", true, 0)
+        end)
+        RegisterScriptCallback("physic_object_on_use_callback", function(object)
+            OnICustomScriptAction("MPMain_Logic_STOGETHER", "OnUseRequest", ISerialize({ id = object:id() }), true, 0)
+        end)
+        return
+    end
+
+    xrs_facer.action_facer.execute = facer_execute
+
+    xr_conditions.has_active_tutorial = has_active_tutorial
+    xr_conditions.actor_is_safemode = function(actor, npc)
+        return (actor or db.actor):weapon_lowered()
+    end
+
+    for name, spec in pairs(CONDITIONS) do
+        local original = xr_conditions[name]
+        xr_conditions[name] = function(actor, npc, p)
+            -- a question asked inside a player's own context is about that player, and a caller that passes a non-player entity wants the stock answer
+            if MPMain_STOGETHER.run_as_depth > 0 or spec.param and actor ~= nil and not IsPlayer(actor:id()) then
+                return original(actor, npc, p)
+            end
+            if spec.nearest then
+                return original(CoopManager:nearest_player_obj(npc:position()), npc, p)
+            end
+
+            local result
+            for _, player in pairs(WorldPlayers()) do
+                if spec.armed and not IRunAs(player, nil, xr_conditions.actor_has_weapon, player, npc, p) then
+                    result = true
+                else
+                    result = IRunAs(player, nil, original, player, npc, p)
+                end
+                if spec.all and not result or not spec.all and result then
+                    return result
+                end
+            end
+            return result
+        end
+    end
+
+    -- a stance hostile to one player alone would cost the others goodwill for shooting at that npc
+    for name, original in pairs(STANCE_EFFECTS) do
+        xr_effects[name] = function(_, npc, p)
+            for _, player in pairs(CoopManager:Players()) do IRunAs(player, nil, original, player, npc, p) end
+        end
+    end
+    ph_minigun.action_mgun.update = mgun_update
+
+    xr_logic.try_switch_to_another_section = try_switch_to_another_section
+    xr_logic.switch_to_section = switch_to_section
+    xr_logic.initialize_obj = initialize_obj
+    stalker_generic.is_need_invulnerability = is_need_invulnerability
+
+    for name in pairs(PLAYER_EFFECTS) do
+        senders[name] = player_effect(name)
+    end
+    senders.stop_sr_cutscene = stop_sr_cutscene
+    -- the name xr_effects inside xr_logic: the effects that concern a player go to the audience, the rest run here once
+    xr_logic.xr_effects = setmetatable({}, { __index = function(_, name) return senders[name] or xr_effects[name] end })
+    sr_cutscene.action_cutscene.zone_enter = cutscene_zone_enter
+
+    ui_dyn_msg_box.multi_choice = multi_choice
+    RegisterScriptCallback("coop_player_left", function(id) pending[id] = nil end)
+end

@@ -1,0 +1,78 @@
+-- Binder of a remote player: without it the host has no db.actors entry, storage, map spot or item events for the player.
+
+-- the roster of remote players, which CoopManager:Players reads
+db.actors = db.actors or {}
+
+function actor_init(npc)
+    npc:bind_object(actor_binder_mp(npc))
+end
+
+class "actor_binder_mp" (object_binder)
+
+function actor_binder_mp:__init(obj)
+    super(obj)
+end
+
+function actor_binder_mp:reinit()
+    object_binder.reinit(self)
+    db.storage[self.object:id()] = db.storage[self.object:id()] or {}
+    db.storage[self.object:id()].pstor = db.storage[self.object:id()].pstor or {}
+    db.storage[self.object:id()].object = self.object
+end
+
+function actor_binder_mp:net_spawn(se_abstract)
+    if not object_binder.net_spawn(self, se_abstract) then
+        return false
+    end
+
+    local id = self.object:id()
+    self:reinit()
+    db.actors[id] = { object = self.object, st = self, obj_id = id }
+    level.map_add_object_spot(id, "ui_pda2_companion_location", self.object:character_name())
+    if IIsHost() then
+        self.object:set_callback(callback.on_item_take, self.on_item_take, self)
+        self.object:set_callback(callback.on_item_drop, self.on_item_drop, self)
+        self.object:set_callback(callback.weapon_fired, self.on_weapon_fired, self)
+        -- the squad's psy helmet is fitted once the actor exists as an object
+        CreateTimeEvent("coop_arrive_" .. id, "psi_helmet", 0, function()
+            local player = level.object_by_id(id)
+            if player and db.actors[id] then
+                MPMain_Tasks_STOGETHER.arrive_actor(player)
+            end
+            return true
+        end)
+    end
+    return true
+end
+
+function actor_binder_mp:net_destroy()
+    local id = self.object:id()
+    if db.actor and not IsActorLocal(self.object) and not MPMain_Travel_STOGETHER.leaving then
+        news_manager.send_tip(db.actor, string.format(game.translate_string("st_coop_player_disconnected"), self.object:name()), nil, "nano", 20000)
+    end
+    level.map_remove_object_spot(id, "ui_pda2_companion_location")
+    if IIsHost() then
+        RemoveTimeEvent("coop_arrive_" .. id, "psi_helmet")
+        self.object:set_callback(callback.on_item_drop, nil)
+        self.object:set_callback(callback.on_item_take, nil)
+        self.object:set_callback(callback.weapon_fired, nil)
+    end
+    db.actors[id] = nil
+    db.storage[id] = nil
+    object_binder.net_destroy(self)
+end
+
+function actor_binder_mp:on_item_take(item)
+    -- Providers needing a personal take event subscribe explicitly; replaying the
+    -- whole actor callback list would also repeat host-only inventory actions.
+    SendScriptCallback("coop_actor_on_item_take", self.object, item)
+end
+
+-- a player's shot reaches the host only as this callback; the stock actor_on_weapon_fired handlers would run for the wrong actor
+function actor_binder_mp:on_weapon_fired(obj, weapon)
+    SendScriptCallback("coop_actor_on_weapon_fired", obj, weapon)
+end
+
+function actor_binder_mp:on_item_drop(item)
+    SendScriptCallback("coop_actor_on_item_drop", self.object, item)
+end

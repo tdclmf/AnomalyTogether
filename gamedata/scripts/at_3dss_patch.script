@@ -1,0 +1,48 @@
+-- 3DSS: a sight, a battery and a magnifier switch are made and spent by their player in his own pack; the sight and thermal records go to the host with the weapon.
+
+local KEY = "3dss_thermal_battery"
+
+local OLD_update_visuals = scripted_canted_irons and scripted_canted_irons.update_visuals
+local OLD_remove_irons = scripted_canted_irons and scripted_canted_irons.remove_irons
+local OLD_bind_dummy = magnifier_switch and magnifier_switch.bind_dummy
+local SIGHT = "canted" -- the name the sight record is declared under
+
+local function push(weapon)
+    if not weapon or not IsWeapon(weapon) or not weapon:parent() or weapon:parent():id() ~= db.actor:id() then return end
+    MPMain_Items_STOGETHER.SyncIfChanged(SIGHT, weapon, { entry = scripted_canted_irons.irons_by_weapon[weapon:id()] or false })
+end
+
+local function update_visuals(weapon)
+    OLD_update_visuals(weapon)
+    push(weapon)
+end
+
+local function remove_irons(weapon)
+    OLD_remove_irons(weapon)
+    push(weapon)
+end
+
+-- the replacement of a dummy item is made once, on the host, for the player who carries it
+local function bind_dummy(object)
+    return IRunAsPlayer(object:parent(), OLD_bind_dummy, object)
+end
+
+function Patch()
+    if not magnifier_switch or not scripted_canted_irons or not z_3dss_thermal_battery then return end
+    MPMain_Items_STOGETHER.Declare(SIGHT, function(item)
+        if IsWeapon(item) then return { entry = scripted_canted_irons.irons_by_weapon[item:id()] or false } end
+    end, function(item, record)
+        MPMain_Items_STOGETHER.Remember(SIGHT, item:id(), record)
+        scripted_canted_irons.irons_by_weapon[item:id()] = record.entry or nil
+        OLD_update_visuals(item)
+    end)
+    -- the provider writes the battery state with se_save_var under this key: a declared key travels by itself
+    MPMain_Items_STOGETHER.Declare(KEY, function(item)
+        return se_load_var(item:id(), nil, KEY) or false
+    end, function(item, record, save)
+        save(item:id(), nil, KEY, record or nil)
+    end)
+    scripted_canted_irons.update_visuals = update_visuals
+    scripted_canted_irons.remove_irons = remove_irons
+    magnifier_switch.bind_dummy = IIsHost() and bind_dummy or NOP
+end

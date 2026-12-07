@@ -1,0 +1,211 @@
+-- Perk Based Artefacts: the provider has one belt and one set of proc dice, the host player's. A peer's shot is judged on the host,
+-- so it runs the same handlers with the peer's belt and the peer's own dice, and what must happen to the peer's body is sent to the peer.
+
+local SPIKE_WINDOW_MS = 2000
+
+local OLD_process_artefacts = perk_based_artefacts and perk_based_artefacts.process_artefacts
+local OLD_spawn_treasure = treasure_manager.try_spawn_treasure
+local host_props = perk_based_artefacts and perk_based_artefacts.artefact_props
+local procs = {} -- host: a peer's copy of artefact_props, by actor id
+
+local function tell(player, fn, data)
+    IRpcToActor(player, "at_pba_patch", fn, ISerialize(data))
+end
+
+local function copy(value)
+    if type(value) ~= "table" then
+        return value
+    end
+    local out = {}
+    for key, entry in pairs(value) do
+        out[key] = copy(entry)
+    end
+    return out
+end
+
+local function belt(player)
+    local items = {}
+    player:iterate_belt(function(owner, item)
+        perk_based_artefacts.iterate_belt_function(owner, item, items, {})
+    end)
+    return items
+end
+
+-- HOST: A PEER'S PROCS
+
+-- the proc state starts neutral: the host's own dice and stacks are not the peer's
+local function proc_state(player)
+    local state = procs[player:id()]
+    if state then
+        return state
+    end
+    state = { props = copy(host_props) }
+    local props = state.props
+    props.af_spaika.damage_multiplier, props.af_spaika.weapon_shot = 1, false
+    props.af_kogot.dice_roll, props.af_dragon_eye.dice_roll = 1, 101
+    -- Lucifer lives on the peer's item: the host reads it and sends back what a proc changes
+    props.af_lucifer.check_lucifer = function()
+        return db.actor:object("af_lucifer") ~= nil
+    end
+    props.af_lucifer.set_condition = function(self, amount)
+        local condition = math.min(amount, 1)
+        tell(db.actor, "OnLucifer", { amount = condition - self.condition })
+        self.condition = condition
+    end
+    procs[player:id()] = state
+    return state
+end
+
+-- the provider reads artefact_props as a global of its own: whoever the handler runs as has their own copy of it
+local function props_of_actor()
+    -- load_state restores the host's props before db.actor is bound.
+    return db.actor and not IsActorLocal(db.actor) and proc_state(db.actor).props or host_props
+end
+
+-- the handlers change the shooter's health through the actor they are given
+local function body(player)
+    return setmetatable({
+        change_health = function(_, amount)
+            tell(player, "OnHeal", { amount = amount })
+        end,
+    }, { __index = function(_, name)
+        local method = player[name]
+        return function(_, ...) return method(player, ...) end
+    end })
+end
+
+local function process_artefacts(handlers, ...)
+    local player = db.actor
+    if IsActorLocal(player) then
+        return OLD_process_artefacts(handlers, ...)
+    end
+    local items = belt(player)
+    local state = proc_state(player)
+    local lucifer = player:object("af_lucifer")
+    state.props.af_lucifer.condition = lucifer and lucifer:condition() or 1
+    -- a stack of Spike that was not shot off within its window is gone
+    if time_global() > (state.spike_until or 0) then
+        state.props.af_spaika.damage_multiplier = 1
+    end
+    state.spike_until = time_global() + SPIKE_WINDOW_MS
+
+    local args, count = { ... }, select("#", ...)
+    local actor = body(player)
+    for section, entry in pairs(items) do
+        local handler = handlers[section]
+        if section == "af_lighthouse" and handler then
+            -- the teleport of the Beacon is the peer's own screen and position; the peer runs the provider's effect itself
+            local at = args[1]:position()
+            tell(player, "OnBeacon", { count = entry.count, x = at.x, y = at.y, z = at.z })
+        elseif handler then
+            handler(actor, entry.count, entry.ids, entry.names, unpack(args, 1, count))
+        end
+    end
+end
+
+local function change_psy_health(amount)
+    if not IsActorLocal(db.actor) then
+        tell(db.actor, "OnPsy", { amount = amount })
+    else
+        arszi_psy.change_psy_health(amount)
+    end
+end
+
+-- a peer who wears the phantom star is not seen by the host's npcs
+local function on_enemy_eval(_, enemy, flags)
+    if enemy and IsPlayer(enemy:id()) and not IsActorLocal(enemy) and belt(enemy).af_star_phantom then
+        flags.override, flags.result = true, false
+    end
+end
+
+-- the handlers of what a player does to an npc or a mutant read the attacker as the machine's own actor (AC_ID): the host runs a peer's as that peer.
+-- The before-hit ones are not here: MPMain_Combat already runs that whole chain as the shooter
+local function hitter(_, _, _, who) return who end
+local function killer(_, who) return who end
+local ATTACKER_OF = {
+    npc_on_hit_callback = hitter,
+    monster_on_hit_callback = hitter,
+    npc_on_death_callback = killer,
+    monster_on_death_callback = killer,
+}
+
+local attacker_handlers = {}
+
+-- the provider registers these in its own first update, on every load: they are taken over again then, with the one wrapper each, so that none is added twice
+local function as_attackers()
+    for name, attacker_of in pairs(ATTACKER_OF) do
+        local OLD = perk_based_artefacts[name]
+        attacker_handlers[name] = attacker_handlers[name] or function(...)
+            return IRunAsPlayer(attacker_of(...), OLD, ...)
+        end
+        UnregisterScriptCallback(name, OLD)
+        RegisterScriptCallback(name, attacker_handlers[name])
+    end
+end
+
+local function on_first_update()
+    CreateTimeEvent("at_pba_attackers", "take_over", 0, function()
+        as_attackers()
+        return true
+    end)
+end
+
+-- OWNER: WHAT THE HOST'S PROCS DO TO THIS BODY
+
+function OnHeal(data)
+    db.actor:change_health(data.amount)
+end
+
+function OnPsy(data)
+    arszi_psy.change_psy_health(data.amount)
+end
+
+function OnLucifer(data)
+    perk_based_artefacts.artefact_props.af_lucifer:change_condition(data.amount)
+end
+
+function OnBeacon(data)
+    local at = vector():set(data.x, data.y, data.z)
+    perk_based_artefacts.artefact_props.af_lighthouse:on_death(db.actor, data.count, {}, {}, { position = function() return at end })
+end
+
+-- a new body has nothing of the old one: the Lucifer of the player is gone with its item
+local function lucifer_gone()
+    db.actor:disable_info_portion("lucifer_active")
+    perk_based_artefacts.refresh_artefacts(true)
+end
+
+function Patch()
+    if not perk_based_artefacts then return end
+    -- the provider asks has_alife_info, which reads the host's player (alife():has_info(0)): its Lucifer would be every player's; the question is put to the player of the moment
+    perk_based_artefacts.has_alife_info = function(info) return db.actor:has_info(info) end
+    RegisterScriptCallback("coop_azazel_became", lucifer_gone)
+    local updates = perk_based_artefacts.artefact_on_update_functions
+    local OLD_lucifer_update = updates.af_lucifer
+    updates.af_lucifer = function(actor, count, ids, ...)
+        if not (ids[1] and level.object_by_id(ids[1])) then return end
+        return OLD_lucifer_update(actor, count, ids, ...)
+    end
+    -- the provider's psy helpers cache one table; the live one is replaced by every load
+    perk_based_artefacts.get_psy_health = arszi_psy.get_psy_health
+    perk_based_artefacts.set_psy_health = arszi_psy.set_psy_health
+    perk_based_artefacts.change_psy_health = change_psy_health
+
+    if IIsHost() then
+        perk_based_artefacts.artefact_props = setmetatable({}, {
+            __index = function(_, name) return props_of_actor()[name] end,
+            __newindex = function(_, name, value) props_of_actor()[name] = value end,
+        })
+        perk_based_artefacts.process_artefacts = process_artefacts
+        RegisterScriptCallback("actor_on_first_update", on_first_update)
+        RegisterScriptCallback("on_enemy_eval", on_enemy_eval)
+        RegisterScriptCallback("coop_player_left", function(id) procs[id] = nil end)
+        -- stash contents are cleaned where the stash was opened, also when a peer opened it
+        if zz_treasure_manager_pba_less_artys then
+            treasure_manager.try_spawn_treasure = function(box)
+                OLD_spawn_treasure(box)
+                zz_treasure_manager_pba_less_artys.physic_object_on_use_callback(box)
+            end
+        end
+    end
+end

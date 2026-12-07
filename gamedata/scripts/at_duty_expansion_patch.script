@@ -1,0 +1,6 @@
+-- Duty Expansion: the duty girl's ride is a guide's ride, so its fare waits for the party like the stock guides' (MPMain_Travel_STOGETHER).
+
+function Patch()
+    if not dialogs_duty_girl or not IIsHost() then return end
+    dialogs_duty_girl.dialogs = MPMain_Travel_STOGETHER.fare_dialogs
+end

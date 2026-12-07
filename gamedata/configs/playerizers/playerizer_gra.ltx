@@ -1,0 +1,89 @@
+; Raid into the Dark: the same rules as playerizer_coop.ltx, for the scripts of GRA. Read the header of that file first.
+; The party starts a raid together, so the safe radius around the arrival point (raid_start_spawn) stays the host's own position.
+
+; WHO IS THE ENEMY, WHO HIT: any player
+
+[raid_events_functors]
+on_enemy_eval
+npc_on_before_hit
+
+[raid_simulation]
+on_enemy_eval
+
+[raid_achievements]
+squad_on_npc_death
+
+[raid_statistics_manager]
+squad_on_npc_death
+
+[raid_special_items_effects]
+on_enemy_eval
+npc_on_before_hit
+monster_on_before_hit
+
+[raid_utils]
+kill_task_cond
+
+[raid_task_anomaly_scan]
+task_status_functor.raid_task_anomaly_scan_status_functor
+
+[raid_tasks_deliveries]
+task_status_functor.raid_task_delivery_in_status_functor
+task_status_functor.raid_task_delivery_out_status_functor
+task_status_functor.raid_task_delivery_out_world_status_functor
+
+[raid_task_rf_find_and_delivery_out]
+task_status_functor.raid_task_rf_find_and_delivery_out_status_functor
+
+[raid_task_rf_scout_and_delivery_out]
+task_status_functor.raid_task_rf_scout_and_delivery_out_status_functor
+
+[raid_task_kill_and_delivery_out]
+task_status_functor.raid_task_kill_stalker_and_delivery_out_status_functor
+
+; WHO IS NEAR: the player nearest to the place
+
+; a smart terrain is spawned on only when no player is near it
+[raid_dospawn]
+smart_outside_spawn_radius = sm_obj.position
+
+[raid_dospawn_dungeons]
+smart_outside_spawn_radius = sm_obj.position
+
+; the evacuation and the kill target stay neutral while every player is far from them; the guide leaves its companions and the evacuee joins the player who is near
+[raid_tasks_guide]
+on_enemy_eval = evac_target:position()
+task_status_functor.raid_task_guide_status_functor = squad.position
+task_status_functor.raid_task_evacuation_status_functor = evac_target:position()
+
+[raid_tasks_kill]
+on_enemy_eval = kill_target.position
+
+; a sudden task starts when the killer is a player or a player is near the dead squad
+[raid_tasks_main_sudden]
+squad_on_npc_death = squad.position
+
+; a new companion squad appears when no player is near the base
+[raid_companions]
+actor_on_update = smart.position
+
+; a stash or a box is placed only where no player is within the safe radius
+[raid_objects_arranger]
+spawn_object_rand_point = gen_pos
+
+; the phantoms of a psy zone follow the player who looks away from it and stands within its reach
+[raid_anomalys]
+actor_on_update = rz.pos
+get_angle = pos
+spawner_anomals_zones = gen_pos
+
+[raid_artefacts]
+artifact_on_update_to_scan = art_obj:position()
+
+; Levels 0.53, the Redemption storyline: the bandits and the zombies are enemies of any player, a hit by any player angers them
+[dialogs_redemption_storyline]
+redemption_2_bandit_enemy_eval
+redemption_2_bandit_before_hit
+redemption_4_enemy_actor_or_zombie
+redemption_4_bandits_enemy_eval
+redemption_4_bandits_before_hit

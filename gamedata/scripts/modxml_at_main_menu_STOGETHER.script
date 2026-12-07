@@ -1,0 +1,243 @@
+-- Anomaly Together branding, the Join button, and the character screen requested by the host.
+
+local TITLE = "Anomaly Together 3.0"
+local FILES = {
+    [ [[ui\ui_mm_main.xml]] ] = true,
+    [ [[ui\ui_mm_main_16.xml]] ] = true,
+}
+-- the lists the engine shows before a level exists; a player already in a session joins nowhere from its menu
+local LISTS = { "menu_main", "menu_main_logout", "menu_main_last_save" }
+local BUTTON = { name = "btn", attr = { name = "btn_multiplayer", caption = "ui_mm_at_join" } }
+local JOIN_MODE = 3 -- mbox_mode of the direct-ip box
+local NAME_FILES = {
+    [ [[ui\ui_mm_faction_select.xml]] ] = true,
+    [ [[ui\ui_mm_faction_select_16.xml]] ] = true,
+}
+local NAME_MAX = 32
+
+local OLD_init_callbacks = ui_main_menu.main_menu.InitCallBacks
+local OLD_on_msg_yes = ui_main_menu.main_menu.OnMsgYes
+local OLD_show_faction_ui = ui_main_menu.main_menu.ShowFactionUI
+local OLD_start_game = ui_main_menu.main_menu.StartGame
+local OLD_update = ui_main_menu.main_menu.Update
+
+local function on_menu_xml_read(xml_file_name, xml_obj)
+    if xml_file_name:sub(1, 5) == [[text\]] then
+        if not xml_obj.xml_string:find("ls_header", 1, true)
+            and not xml_obj.xml_string:find("ui_mm_disclaimer", 1, true) then return end
+        for _, text in ipairs(xml_obj:query("string[id=ls_header] > text")) do
+            xml_obj:setText(text, TITLE)
+        end
+        for _, text in ipairs(xml_obj:query("string[id=ui_mm_disclaimer] > text")) do
+            local value = xml_obj:getText(text)
+            value = value:gsub("S%.T%.A%.L%.K%.E%.R%.?%s*:?%s*Anomaly", TITLE)
+            value = value:gsub("S%.T%.A%.L%.K%.E%.R%.?%s*:?%s*G%.?A%.?M%.?M%.?A%.?", TITLE)
+            xml_obj:setText(text, value)
+        end
+        return
+    end
+    if NAME_FILES[xml_file_name] then
+        for _, input in ipairs(xml_obj:query("input_name")) do
+            xml_obj:setElementAttr(input, { max_symb_count = NAME_MAX })
+        end
+        return
+    end
+    if not FILES[xml_file_name] then
+        return
+    end
+    for _, version in ipairs(xml_obj:query("static_version")) do
+        local name = xml_obj:query("window_name", version)[1]
+        if name then
+            xml_obj:setText(name, "at_game_version")
+        else
+            xml_obj:insertFromXMLString("<window_name>at_game_version</window_name>", version)
+        end
+    end
+    for _, list_name in ipairs(LISTS) do
+        local list = xml_obj:query(list_name)[1]
+        if list then
+            local position, exists
+            xml_obj:iterateChildren(list, function(value, index)
+                local name = xml_obj:getElement(value).attr.name
+                if name == "btn_multiplayer" then
+                    exists = true
+                elseif name == "btn_options" then
+                    position = index
+                end
+            end)
+            if not exists then
+                xml_obj:insertElement(BUTTON, list, position)
+            end
+        end
+    end
+end
+
+local function brand_menu(menu)
+    menu:FindChild("at_game_version"):cast_Static():TextControl():SetText(
+        MPMain_Update_STOGETHER.VersionLine(menu) .. (DEV_DEBUG and " (Debug mode - Press F1 for help)" or ""))
+    MPMain_Update_STOGETHER.AttachNotice(menu)
+end
+
+-- JOINING
+
+local function join_host(self)
+    local config = axr_main.config
+    local host = (tostring(self.message_box:GetHost() or ""):gsub("/port=", ":")):match("^%s*(.-)%s*$")
+    if host == "" then
+        host = config:r_value("coop", "last_host", 3, "localhost")
+    end
+    config:w_value("coop", "last_host", host)
+    config:save()
+
+    local password = tostring(self.message_box:GetPassword() or ""):match("^%s*(.-)%s*$")
+    if password ~= "" then
+        host = host .. "/psw=" .. password
+    end
+    if alife() then
+        exec_console_cmd("disconnect")
+    end
+    device():pause(false)
+    exec_console_cmd("start client(" .. host .. ")")
+    exec_console_cmd("main_menu off")
+    SendScriptCallback("main_menu_on_quit", self)
+end
+
+-- CHARACTER SCREEN: the host's economy and the player's own profile, nothing of the single-player options
+
+local function hide_option(dialog, name)
+    if dialog[name] then
+        dialog[name]:Show(false)
+        if dialog[name .. "_cap"] then
+            dialog[name .. "_cap"]:Show(false)
+        end
+        if dialog.ck_states then
+            dialog.ck_states[name] = nil
+        end
+    end
+end
+
+local function strip_faction_screen(dialog)
+    for name in pairs(dialog.ck_states or {}) do
+        hide_option(dialog, name)
+    end
+    hide_option(dialog, "list_map")
+    dialog.dialog:FindChild("btn_back"):Show(false)
+    dialog.OnQuit = NOP
+    if dialog.scroll_options then
+        dialog.scroll_options:Show(false)
+    end
+    if dialog.character_name then
+        dialog.character_name:SetText(get_console_cmd(0, "net_player_name"))
+    end
+
+    local tier = "st_econ_" .. CoopManager:character_economy_tier()
+    local load_economy = dialog.LoadEconomy
+    dialog.LoadEconomy = function(self, randomize)
+        load_economy(self, randomize)
+        self.selected_economy = tier
+        self.list_economy:SetText(game.translate_string(tier))
+    end
+    dialog:LoadEconomy()
+    dialog:LoadLoadout()
+end
+
+-- the connect string carries the chosen name, since the host creates the actor before it applies the profile
+local function transport_name(connect, name)
+    local safe = name:gsub("[/%s]", "_")
+    if connect:find("/name=") then
+        return (connect:gsub("/name=[^/]*", "/name=" .. safe:gsub("%%", "%%%%"), 1))
+    end
+    return connect .. "/name=" .. safe
+end
+
+local function submit_character(self)
+    local config = axr_main.config
+    local function read(key)
+        return config:r_value("character_creation", key, 3)
+    end
+    local name = tostring(read("new_game_character_name") or ""):gsub("_", " ")
+    local faction = tostring(read("new_game_faction") or "")
+    local icon = tostring(read("new_game_icon") or "")
+    local loadout = tostring(read("new_game_loadout") or "")
+    local money = tonumber(config:r_value("character_creation", "new_game_money", 2)) or 0
+
+    for key in pairs(config:collect_section("character_creation") or {}) do
+        config:w_value("character_creation", key)
+    end
+    config:save()
+
+    -- the connect string takes net_player_name, so the chosen character has to be set before it is built
+    if name ~= "" and name ~= get_console_cmd(0, "net_player_name") then
+        exec_console_cmd("net_player_name " .. name)
+        exec_console_cmd("cfg_save")
+    end
+    local connect = CoopManager:character_connect()
+    if name ~= "" then
+        connect = transport_name(connect, name)
+    end
+    CoopManager:character_submit(name, faction, icon, money, loadout, connect)
+    device():pause(false)
+    exec_console_cmd("main_menu off")
+    SendScriptCallback("main_menu_on_quit", self)
+end
+
+-- the menu class is patched once, when the menu xml is first read
+function on_xml_read()
+    local menu = ui_main_menu.main_menu
+
+    -- the provider's Dispatch(2) calls this name as well
+    menu.OnButton_multiplayer_clicked = function(self)
+        self.mbox_mode = JOIN_MODE
+        self.message_box:InitMessageBox("message_box_direct_ip")
+        self.message_box:ShowDialog(true)
+    end
+
+    -- the button is added where the provider adds its own, so it exists whenever the menu is built
+    menu.InitCallBacks = function(self, ...)
+        OLD_init_callbacks(self, ...)
+        self:AddCallback("btn_multiplayer", ui_events.BUTTON_CLICKED, self.OnButton_multiplayer_clicked, self)
+    end
+
+    menu.OnMsgYes = function(self, ...)
+        if self.mbox_mode == JOIN_MODE then
+            self.mbox_mode = 0
+            return join_host(self)
+        end
+        return OLD_on_msg_yes(self, ...)
+    end
+
+    -- the host asks for a character: the join waits for this screen and the screen has no way back
+    menu.Update = function(self, ...)
+        OLD_update(self, ...)
+        MPMain_Update_STOGETHER.OnMenuUpdate(self)
+        if CoopManager:character_pending() and not (self.new_game_dlg and self.new_game_dlg:IsShown()) then
+            self:ShowFactionUI()
+        end
+    end
+
+    menu.StartGame = function(self, ...)
+        if CoopManager:character_pending() then
+            return submit_character(self)
+        end
+        local result = OLD_start_game(self, ...)
+        SendScriptCallback("main_menu_on_quit", self)
+        return result
+    end
+
+    -- the provider caches one screen per menu; the host's stripped one and the single-player one never stand in for each other
+    menu.ShowFactionUI = function(self, ...)
+        local coop = CoopManager:character_pending()
+        if self.new_game_dlg and self.coop_character_screen ~= coop then
+            self.new_game_dlg = nil
+        end
+        self.coop_character_screen = coop
+        if coop and self.new_game_dlg == nil then
+            self.new_game_dlg = ui_mm_faction_select.UINewGame(self)
+            strip_faction_screen(self.new_game_dlg)
+        end
+        return OLD_show_faction_ui(self, ...)
+    end
+
+    RegisterScriptCallback("on_xml_read", on_menu_xml_read)
+    RegisterScriptCallback("main_menu_on_init", brand_menu)
+end

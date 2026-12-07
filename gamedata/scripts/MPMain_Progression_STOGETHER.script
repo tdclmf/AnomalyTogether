@@ -1,0 +1,355 @@
+-- Progression: rank and statistics are personal Lua tables of each machine; a reward earned on the host for a peer has to reach its owner, and every player stands in the PDA ranking.
+
+-- rank and reputation reach a peer from the host: take their categories in silently, or the stock check announces the difference as the effect of the next call
+local function progress_seen()
+    game_statistics.check_for_rank_change(true)
+    game_statistics.check_for_reputation_change(true)
+end
+
+-- an award is applied by the machine that owns the tables
+function OnAward(data)
+    progress_seen()
+    game_statistics[data.fn](data.a, data.b, data.c)
+end
+
+-- A provider may cut a statistic's rank reward with every award and never save it: it is whole again when the scripts load, which for
+-- the host is a load of the world and for a peer every join. A peer's cuts go with its record and last as long as the host's run.
+local run = os.time() .. ":" .. math.random(1000000)
+
+local function save_rewards(data)
+    local ranks = {}
+    for name, statistic in pairs(game_statistics.actor_statistics) do
+        ranks[name] = statistic.rank
+    end
+    data.coop_rewards = { run = data.coop_reward_run, ranks = ranks }
+end
+
+local function load_rewards(data)
+    local saved = data.coop_rewards
+    if not saved or saved.run ~= data.coop_reward_run then return end
+    for name, rank in pairs(saved.ranks) do
+        local statistic = game_statistics.actor_statistics[name]
+        if statistic then statistic.rank = rank end
+    end
+end
+
+-- GOODWILL: the value is the host's one row for the whole party, so the news of a change goes to every player in the same words.
+-- The several factions one task changes in a row come as one message ("... among Clear Sky and ecologists").
+
+local OLD_goodwill_news = dialogs_mlr.show_goodwill_change_message
+local OLD_companions = ui_pda_relations_tab.pda_relations_tab.autoupdate
+local OLD_pda_subdialog = pda.set_active_subdialog
+local OLD_ironman_timer = gamemode_ironman.timer
+local OLD_ironman_sleep = gamemode_ironman.actor_on_sleep
+local OLD_ironman_load = gamemode_ironman.load_state
+
+local goodwill_queue = {} -- host: the news of this tick
+
+function OnGoodwillNews(data)
+    if not IIsHost() then
+        OLD_goodwill_news(data.comm, data.comm_n, data.comm_e, data.gain)
+    end
+end
+
+-- A reward timer may retain its submitter; the host's copy must use the host actor.
+local function send_goodwill_news()
+    -- the same words twice in one tick are one piece of news: a task that changes the same factions twice says it once
+    local sent = {}
+    for _, news in ipairs(goodwill_queue) do
+        local key = tostring(news.comm) .. "|" .. tostring(news.comm_n) .. "|" .. tostring(news.comm_e) .. "|" .. tostring(news.gain)
+        if not sent[key] then
+            sent[key] = true
+            IRunAs(CoopManager:Players()[0], nil, OLD_goodwill_news, news.comm, news.comm_n, news.comm_e, news.gain)
+            OnICustomScriptAction("MPMain_Progression_STOGETHER", "OnGoodwillNews", ISerialize(news), false, 0)
+        end
+    end
+    goodwill_queue = {}
+    return true
+end
+
+local function goodwill_news(comm, comm_n, comm_e, is_gain)
+    local last = goodwill_queue[#goodwill_queue]
+    if last and last.gain == is_gain and not (last.comm_n or last.comm_e or comm_n or comm_e) then
+        last.comm_n = comm
+        return
+    end
+    goodwill_queue[#goodwill_queue + 1] = { comm = comm, comm_n = comm_n, comm_e = comm_e, gain = is_gain }
+    if #goodwill_queue == 1 then CreateTimeEvent("MPMain_Progression_STOGETHER", "goodwill_news", 0, send_goodwill_news) end
+end
+
+-- IRONMAN
+
+local function unlock_invictus()
+    local run = alife_storage_manager.get_state().ironman
+    if run and run.invictus and not game_achievements.has_achievement("invictus") then
+        game_achievements.invictus_rewards()
+    end
+end
+
+function OnIronmanState(data)
+    if IIsHost() then return end
+    alife_storage_manager.get_state().ironman = data.ironman
+    if game_achievements.can_unlock() then unlock_invictus() end
+end
+
+function SyncIronman()
+    if not IIsHost() then return end
+    local run = alife_storage_manager.get_state().ironman
+    if run and run.uuid then
+        if run.death_count > 1 or has_alife_info("ironman_flag_died") then run.invictus_failed = true end
+        if run.invictus_failed and not has_alife_info("ironman_flag_died") then give_info("ironman_flag_died") end
+        if game_achievements.invictus_requirements() then run.invictus = true end
+    end
+    IRunAs(CoopManager:Players()[0], nil, unlock_invictus)
+    OnICustomScriptAction("MPMain_Progression_STOGETHER", "OnIronmanState", ISerialize({ ironman = run }), false, 0)
+end
+
+local function ironman_timer()
+    local run = alife_storage_manager.get_state().ironman
+    local granted = run and run.granted_lives
+    local done = OLD_ironman_timer()
+    if run and run.granted_lives ~= granted then SyncIronman() end
+    return done
+end
+
+local function ironman_sleep(hours)
+    OLD_ironman_sleep(hours)
+    SyncIronman()
+end
+
+local function ironman_load(data)
+    -- The provider retains its previous MDATA when the next run has no Second Wind.
+    gamemode_ironman.MDATA = nil
+    OLD_ironman_load(data)
+end
+
+local function ironman_first_update()
+    if IIsHost() then SyncIronman() else unlock_invictus() end
+end
+
+local function ironman_info(_, info)
+    if info == "operation_afterglow_complete" then SyncIronman() end
+end
+
+local function clear_ironman()
+    gamemode_ironman.MDATA = nil
+    RemoveTimeEvent("cycle", "ironman")
+end
+
+local function invictus_requirements()
+    local run = alife_storage_manager.get_state().ironman
+    return run and run.invictus == true or false
+end
+
+-- INVICTUS PROTECTION: in an Ironman run the host's option ends the session on anything that ends an Invictus run in the stock game.
+-- Only the debug mode can come from a peer: its machine knows it; info portions, difficulty and economy are the host's.
+
+local peer_debug = {}
+local protect_at = 0
+
+function protection_active()
+    return IIsHost() and get_console_cmd(0, "coop_invictus_protection") == "1" and MPMain_Downed_STOGETHER.outcome_owned_by_mode()
+end
+
+function OnPeerDebug()
+    if IIsHost() then peer_debug[CoopManager:RpcSender():id()] = true end
+end
+
+local function report_debug()
+    if DEV_DEBUG then OnICustomScriptAction("MPMain_Progression_STOGETHER", "OnPeerDebug", "", true, 0) end
+end
+
+local function forget_debug(id)
+    peer_debug[id] = nil
+end
+
+local function invictus_breach()
+    if DEV_DEBUG or next(peer_debug) or has_alife_info("debug_mode_flag_on") then return "st_at_invictus_debug" end
+    if has_alife_info("story_mode_disabled") then return "st_at_invictus_story" end
+    if has_alife_info("ironman_flag_off") or has_alife_info("ironman_flag_died") then
+        return "st_at_invictus_ironman"
+    end
+    -- the saved choice: on a new game the stock factors still hold the defaults until the first level change
+    local state = alife_storage_manager.get_state()
+    if state.diff_game.type ~= 3 or state.diff_eco.type ~= 3
+        or has_alife_info("diff_gameplay_flag_change") or has_alife_info("diff_economy_flag_change") then
+        return "st_at_invictus_difficulty"
+    end
+end
+
+function end_on_breach()
+    local breach = protection_active() and invictus_breach()
+    if not breach then return false end
+    printf("! [invictus] protection ends the session: %s", breach)
+    CoopManager:return_all_to_menu("@" .. breach)
+    return true
+end
+
+-- several of the conditions change without an event, so the host looks once a second
+local function protect_invictus()
+    if time_global() < protect_at then return end
+    protect_at = time_global() + 1000
+    end_on_breach()
+end
+
+local function reset_protection()
+    peer_debug = {}
+end
+
+-- RANKING
+
+-- Both roles have the ALife NPCs. Players use their live actors and the portraits from the engine's roster.
+local function ranked_npc(se_obj)
+    local section = se_obj:section_name()
+    return IsStalker(nil, se_obj:clsid()) and se_obj:alive() and section ~= "actor" and section ~= "mp_actor"
+        and se_obj:community() ~= "zombied" and se_obj:community() ~= "trader" and not story_objects.story_id_by_object_id[se_obj.id]
+end
+
+local function calculate_rankings()
+    local actor_id = db.actor:id()
+    local players, entries, sim = CoopManager:Players(), {}, alife()
+    players[actor_id] = db.actor
+    for id, player in pairs(players) do
+        entries[#entries + 1] = { id = id, rank = player:character_rank() }
+    end
+    for id in pairs(db.offline_objects) do
+        local se_obj = id ~= 65535 and not players[id] and sim:object(id)
+        if se_obj and ranked_npc(se_obj) then
+            entries[#entries + 1] = { id = id, rank = se_obj:rank() }
+        end
+    end
+    table.sort(entries, function(a, b) return a.rank > b.rank or a.rank == b.rank and a.id < b.id end)
+    local list = pda.coc_ranking_list
+    for index in pairs(list) do
+        list[index] = nil
+    end
+    for place, entry in ipairs(entries) do
+        list[place] = entry.id
+        if entry.id == actor_id then
+            pda.actor_rank_place = place
+        end
+    end
+    -- the row under the visible list is the player's own, with the true place in its name
+    list[pda.coc_ranking_array_size + 1] = actor_id
+end
+
+local function portrait(player, id)
+    if id == db.actor:id() and ui_options.get("gameplay/general/outfit_portrait") == true then
+        local outfit = db.actor:item_in_slot(7)
+        local icon = outfit and ini_sys:r_string_ex(outfit:section(), "character_portrait")
+        if icon and icon ~= "" then
+            return icon
+        end
+    end
+    local icon = CoopManager:icon(id)
+    icon = icon ~= "" and icon or player:character_icon()
+    return icon ~= "" and icon or "ui\\ui_noise"
+end
+
+local function description(player)
+    local community = player:character_community():gsub("^actor_", "")
+    local mine = db.actor:character_community()
+    local faction_color = game_relations.is_factions_enemies(mine, community) and "%c[255,255,1,1]"
+        or game_relations.is_factions_friends(mine, community) and "%c[255,1,255,1]" or "%c[255,255,255,1]"
+    local reputation = player:character_reputation()
+    local repu_color = reputation <= -500 and "%c[255,255,1,1]" or reputation >= 500 and "%c[255,1,255,1]" or "%c[255,255,255,1]"
+    return strformat([[ %s \n %s \n %s]],
+        game.translate_string("ui_st_community") .. ": " .. faction_color .. game.translate_string(community) .. "%c[default]",
+        game.translate_string("ui_st_rank") .. ": %c[255,215,215,215]" .. game.translate_string("st_rank_" .. ranks.get_obj_rank_name(player))
+            .. " %c[255,110,110,255]" .. player:character_rank() .. "%c[default]",
+        game.translate_string("ui_st_reputation") .. ": " .. repu_color .. game.translate_string(utils_obj.get_reputation_name(reputation)) .. "%c[default]")
+end
+
+-- COMPANIONS: the PDA's list holds the squad's NPCs; every other player stands after them (the list only shows, it gives no orders)
+local function companions_autoupdate(self)
+    OLD_companions(self)
+    local row = 1
+    for id, player in pairs(CoopManager:Players()) do
+        if id ~= db.actor:id() then
+            while row <= 24 and self.companion_info[row].id do row = row + 1 end
+            if row > 24 then return end
+            local info = self.companion_info[row]
+            local community = player:character_community():gsub("^actor_", "")
+            local health = math.floor(player.health * 100)
+            local location = game.translate_string(level.name())
+            info.id = id
+            info.icon_wnd:InitTexture(portrait(player, id))
+            info.icon_wnd:Show(true)
+            info.leader_wnd:Show(true)
+            info.leader_wnd:InitTexture("ui_minimap_squad_leader")
+            info.leader_wnd:SetTextureColor(self.color_codes[1])
+            info.name_wnd:SetText(player:character_name())
+            info.comm_wnd:SetText(game.translate_string(community))
+            info.rank_wnd:SetText(game.translate_string("st_rank_" .. ranks.get_obj_rank_name(player)) .. " (" .. player:character_rank() .. ")")
+            info.dist_wnd:SetText(string.format(game.translate_string("st_distance_to") .. ": %.2f", player:position():distance_to(db.actor:position())))
+            info.health_wnd:SetText(health .. "%")
+            info.health_wnd:SetTextColor(health > 70 and GetARGB(200, 0, 255, 0) or health < 30 and GetARGB(200, 255, 0, 0) or GetARGB(200, 255, 255, 255))
+            info.hint = player:character_name() .. " \\n \\n" .. game.translate_string("st_mm_pda_location") .. " " .. location
+        end
+    end
+end
+
+-- each engine query of a row: a player's row is answered here, an NPC's by the provider
+local ROWS = {
+    coc_rankings_can_show = function() return not has_alife_info("ui_pda_hide") end,
+    coc_rankings_set_name = function(player, id, index)
+        return strformat("%s. %s", id == db.actor:id() and pda.actor_rank_place or index, player:character_name())
+    end,
+    coc_rankings_set_description = description,
+    coc_rankings_set_hint = function() return "" end,
+    coc_rankings_set_icon = portrait,
+    coc_rankings_show_border = function(_, id) return id == db.actor:id() end,
+}
+
+function Patch()
+    RegisterScriptCallback("actor_on_first_update", ironman_first_update)
+    RegisterScriptCallback("actor_on_net_destroy", clear_ironman)
+    RegisterScriptCallback("actor_on_net_destroy", reset_protection)
+    if IIsHost() then
+        RegisterScriptCallback("actor_on_update", protect_invictus)
+        RegisterScriptCallback("coop_player_left", forget_debug)
+        gamemode_ironman.timer = ironman_timer
+        UnregisterScriptCallback("load_state", OLD_ironman_load)
+        RegisterScriptCallback("load_state", ironman_load)
+        UnregisterScriptCallback("actor_on_sleep", OLD_ironman_sleep)
+        RegisterScriptCallback("actor_on_sleep", ironman_sleep)
+        RegisterScriptCallback("actor_on_info_callback", ironman_info)
+        for _, name in ipairs({ "increment_statistic", "increment_rank", "increment_reputation" }) do
+            local original = game_statistics[name]
+            game_statistics[name] = function(a, b, c)
+                if IsActorLocal(db.actor) then return original(a, b, c) end
+                IRpcToActor(db.actor, "MPMain_Progression_STOGETHER", "OnAward", ISerialize({ fn = name, a = a, b = b, c = c }))
+            end
+        end
+        dialogs_mlr.show_goodwill_change_message = goodwill_news
+        RegisterScriptCallback("save_state", function(data) data.coop_reward_run = run end)
+    else
+        RegisterScriptCallback("save_state", save_rewards)
+        RegisterScriptCallback("load_state", load_rewards)
+        RegisterScriptCallback("actor_on_first_update", progress_seen)
+        RegisterScriptCallback("actor_on_first_update", report_debug)
+        gamemode_ironman.timer = RETURN_TRUE
+        gamemode_ironman.get_ironman_details = function() return marshal.clone(alife_storage_manager.get_state().ironman or {}) end
+        game_achievements.invictus_requirements = invictus_requirements
+    end
+    pda.calculate_rankings = calculate_rankings
+    -- The ranking tab owns the refresh. The PDA info callback still updates its UI flags.
+    info_portions.pda = setmetatable({ calculate_rankings = NOP }, { __index = pda })
+    pda.set_active_subdialog = function(section)
+        local window = OLD_pda_subdialog(section)
+        if section == "eptRanking" and not window then pda.calculate_rankings() end
+        return window
+    end
+    ui_pda_relations_tab.pda_relations_tab.autoupdate = companions_autoupdate
+    for name, answer in pairs(ROWS) do
+        local original = pda[name]
+        pda[name] = function(index)
+            local id = pda.coc_ranking_list[index]
+            if id and db.actor then
+                local player = id == db.actor:id() and db.actor or IsPlayer(id) and level.object_by_id(id)
+                if player then return answer(player, id, index) end
+            end
+            return original(index)
+        end
+    end
+end

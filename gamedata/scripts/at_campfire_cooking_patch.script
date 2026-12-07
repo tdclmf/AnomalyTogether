@@ -1,0 +1,38 @@
+-- Campfire cooking: a peer chops wood and spends its own items itself; the campfire is a world object, so the host places it for the player. On every machine, cooking at a campfire no longer asks the inventory for a fuel item that is not there.
+
+local OLD_gather_wood = campfire_placeable and campfire_placeable.gather_wood
+local OLD_get_avail_fuel = item_cooking.UICook.GetAvailFuel
+
+-- ALL
+
+-- stock GetAvailFuel(tier, true) answers the fuel icon name, not false, when the campfire burns the meal's tier or no fuel is carried (get_sec and false or icon), and OnCook then asks self.objs for that name
+local function get_avail_fuel(self, fuel_tier, get_sec)
+    local fuel = OLD_get_avail_fuel(self, fuel_tier, get_sec)
+    if get_sec and not self.objs[fuel] then return false end
+    return fuel
+end
+
+-- HOST
+
+function OnPlaceCampfire()
+    if not IIsHost() then return end
+    IRunAs(CoopManager:RpcSender(), nil, campfire_placeable.prepare_campfire)
+end
+
+-- PEER
+
+local function prepare_campfire()
+    OnICustomScriptAction("at_campfire_cooking_patch", "OnPlaceCampfire", "", true, 0)
+end
+
+local function gather_wood(axe)
+    OLD_gather_wood(axe)
+    axe:net_sync()
+end
+
+function Patch()
+    item_cooking.UICook.GetAvailFuel = get_avail_fuel
+    if not campfire_placeable or IIsHost() then return end
+    campfire_placeable.prepare_campfire = prepare_campfire
+    campfire_placeable.gather_wood = gather_wood
+end

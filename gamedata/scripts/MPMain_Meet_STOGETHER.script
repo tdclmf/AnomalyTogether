@@ -1,0 +1,286 @@
+-- Npc meeting logic reads one db.actor; it has to meet the right player, and a peer (which runs no npc planner) still has to show wounded poses and the use tip.
+
+local UPDATE_MS = 500
+
+local OLD_evaluate = xr_meet.evaluator_contact.evaluate
+local OLD_update = xr_meet.Cmeet_manager.update
+local OLD_update_state = xr_meet.Cmeet_manager.update_state
+local OLD_start_distance = xr_meet.Cmeet_manager.set_start_distance
+local OLD_execute = xr_meet.action_meet_wait.execute
+local OLD_usability = xr_meet.process_npc_usability
+local OLD_motivator_update = xr_motivator.motivator_binder.update
+local OLD_init_meet = xr_meet.init_meet
+local OLD_surrender = xrs_kill_wounded.npc_on_update
+local pending_surrender = {}
+
+-- PLAYERS
+
+local function nearest(npc, players, accept)
+    local best, best_distance = nil, math.huge
+    local position = npc:position()
+    for _, player in pairs(players) do
+        local distance = position:distance_to(player:position())
+        if player:alive() and not CoopManager:is_downed(player:id()) and distance < best_distance and (not accept or accept(player)) then
+            best, best_distance = player, distance
+        end
+    end
+    return best
+end
+
+function has_weapon(player)
+    return IRunAs(player, nil, xr_conditions.actor_has_weapon, player)
+end
+
+-- Prefer the nearest visible armed threat, then a visible player, then the nearest player.
+local function meet_target(npc)
+    local players = CoopManager:Players()
+    return nearest(npc, players, function(player) return npc:see(player) and has_weapon(player) and not player:weapon_lowered() end)
+        or nearest(npc, players, function(player) return npc:see(player) end)
+        or nearest(npc, players)
+end
+
+-- the stock meet code reads db.actor, so it is run as the player the npc is meeting
+local function meet_enemy(npc)
+    return game_relations.is_factions_enemies(character_community(db.actor):sub(7), character_community(npc))
+        or game_relations.get_npcs_relation(npc, db.actor) == game_object.enemy
+end
+
+local function init_meet(npc, ini, section, st, scheme)
+    local enemy = meet_enemy(npc)
+    if st.meet_enemy ~= enemy then st.meet_section = false end
+    st.meet_enemy = enemy
+    return OLD_init_meet(npc, ini, section, st, scheme)
+end
+
+local function refresh_meet(npc)
+    local st = db.storage[npc:id()]
+    local meet = st and st.meet
+    if meet and meet.meet_set and meet.meet_enemy ~= meet_enemy(npc) then
+        init_meet(npc, st.ini, meet.meet_section, meet, st.active_scheme)
+    end
+end
+
+local function update_as_target(npc, old, self, ...)
+    refresh_meet(npc)
+    return old(self, ...)
+end
+
+local function update_as_player(target, npc, old, self, ...)
+    if MPMain_STOGETHER.run_as_depth > 0 then
+        return update_as_target(npc, old, self, ...)
+    end
+    return IRunAs(target, nil, update_as_target, npc, old, self, ...)
+end
+
+local function as_meet_target(old, npc_of, greetings)
+    return function(self, ...)
+        local target = MPMain_STOGETHER.run_as_depth > 0 and db.actor or meet_target(npc_of(self))
+        if not target then
+            return false
+        end
+        if not greetings then return update_as_player(target, npc_of(self), old, self, ...) end
+        self.player_greetings = self.player_greetings or {}
+        local record = self.player_greetings[target:id()]
+        if not record then
+            record = { hello_passed = false, bye_passed = false }
+            self.player_greetings[target:id()] = record
+        end
+        self.hello_passed, self.bye_passed = record.hello_passed, record.bye_passed
+        self.current_distance, self.__stimer = record.current_distance, record.time
+        local result = update_as_player(target, npc_of(self), old, self, ...)
+        record.hello_passed, record.bye_passed = self.hello_passed, self.bye_passed
+        record.current_distance, record.time = self.current_distance, self.__stimer
+        return result
+    end
+end
+
+local evaluate_as_target = as_meet_target(OLD_evaluate, function(self) return self.object end)
+
+local function evaluate(self)
+    if not self.object:alive() or self.a.meet_set ~= true then return false end
+    return evaluate_as_target(self)
+end
+
+-- SURRENDER: a wounded enemy gives up to the player nearest to it, who earns the reward. The stock rolls for db.actor and takes
+-- id 0 alone for an enemy that has already given up to a player, so another captor would be rolled again, also after leaving.
+
+local function captured(st)
+    return st.coop_captured or st.victim_surrender and IsPlayer(st.victim_surrender)
+end
+
+local function surrender_update(npc, st)
+    if st.victim_surrender == 65535 or captured(st) or not IsWounded(npc) then return end
+    local player = CoopManager:nearest_player_obj(npc:position())
+    -- the swap is not free and this runs on every update: out of the stock's reach there is nothing to roll
+    if npc:position():distance_to(player:position()) > xrs_kill_wounded.ActorKillWoundedMaxDist then return end
+    IRunAsPlayer(player, OLD_surrender, npc, st)
+    if st.victim_surrender ~= player:id() then return end
+    st.coop_captured = true
+    CoopManager:rpc_all("MPMain_Meet_STOGETHER", "OnSurrender", ISerialize({ [npc:id()] = player:id() }))
+end
+
+function OnSurrender(data)
+    if IIsHost() then return end
+    for id, captor in pairs(data) do
+        local st = db.storage[id]
+        if st then
+            st.victim_surrender = captor
+            pending_surrender[id] = nil
+        else pending_surrender[id] = captor end
+    end
+end
+
+local function surrender_spawned(npc)
+    local id = npc:id()
+    if pending_surrender[id] then
+        db.storage[id].victim_surrender = pending_surrender[id]
+        pending_surrender[id] = nil
+    end
+end
+
+local function surrender_joined(id)
+    local captors = {}
+    for npc_id, st in pairs(db.storage) do
+        -- a body sends no spawn callback on the joiner, so its entry would wait for whoever gets the id next
+        if captured(st) and st.object and st.object:alive() then captors[npc_id] = st.victim_surrender end
+    end
+    if next(captors) then
+        IRpcToActor(CoopManager:Players()[id], "MPMain_Meet_STOGETHER", "OnSurrender", ISerialize(captors))
+    end
+end
+
+-- PEER: no npc planner runs here
+
+-- hit_callback never fires on a peer, so the wounded pose is recomputed from the replicated health
+local function wounded_state(npc, wounded)
+    local manager = wounded and wounded.wound_manager
+    if not (manager and wounded.hp_state and wounded.psy_state) then
+        return
+    end
+    local state, sound = manager:process_psy_wound(100 * npc.psy_health)
+    if state == "nil" and sound == "nil" then
+        state = manager:process_hp_wound(100 * npc.health)
+    end
+    return state ~= "nil" and state or nil
+end
+
+local function motivator_update(self, delta)
+    -- the binder keeps its squad once found; vanilla clears it when the squad's members change (sim_squad_scripted), which a peer never runs,
+    -- and a peer deletes and replaces a squad's mirror when the host's record changes: commander_id on the old one errors
+    self.squad = nil
+    OLD_motivator_update(self, delta)
+    local npc = self.object
+    if not npc:alive() or not self.st or self.pose_timer and time_global() < self.pose_timer then
+        return
+    end
+    self.pose_timer = time_global() + UPDATE_MS
+    local state = wounded_state(npc, self.st.wounded)
+    if state and state_mgr.get_state(npc) ~= state then
+        state_mgr.set_state(npc, state, nil, nil, nil, { fast_set = true })
+    end
+end
+
+local function use_of(npc, meet)
+    refresh_meet(npc)
+    local use = xr_logic.pick_section_from_condlist(db.actor, npc, meet.use)
+    return load_var(db.actor, "force_all_talk", false) and "true" or meet.meet_manager.npc_is_camp_director and "false" or use
+end
+
+-- the use text and the talk and trade switches that the host's planner would set
+local function process_npc_usability(npc, ...)
+    local st = db.storage[npc:id()]
+    local meet = st and st.meet
+    local manager = meet and meet.meet_manager
+    local result
+
+    if st and character_community(npc) ~= "zombied" and not npc:critically_wounded() and not npc:in_smart_cover() and wounded_state(npc, st.wounded) then
+        if st.wounded.enable_talk and (npc:relation(db.actor) < game_object.enemy or st.victim_surrender == db.actor:id()) then
+            npc:enable_talk()
+        else
+            npc:disable_talk()
+        end
+    else
+        if manager and (not manager.use_timer or time_global() >= manager.use_timer) then
+            manager.use_timer = time_global() + UPDATE_MS
+            manager.use = use_of(npc, meet)
+            if not xr_wounded.is_wounded(npc) then
+                local trade = xr_logic.pick_section_from_condlist(db.actor, npc, meet.trade_enable)
+                if manager.trade_enable ~= trade then
+                    if trade == "true" then
+                        npc:enable_trade()
+                    else
+                        npc:disable_trade()
+                    end
+                    manager.trade_enable = trade
+                end
+            end
+        end
+        -- an open talk is the host's to end: the stock check would close it on this machine's view of the npc
+        if not npc:is_talking() then result = OLD_usability(npc, ...) end
+    end
+
+    -- an empty tip blanks the crosshair, and the host's meet manager is what sets it
+    if manager then
+        if not manager.tip_timer or time_global() >= manager.tip_timer then
+            manager.tip_timer = time_global() + UPDATE_MS
+            manager.use_text = xr_logic.pick_section_from_condlist(db.actor, npc, meet.use_text)
+        end
+        if manager.use_text and manager.use_text ~= "" and manager.use_text ~= "nil" then
+            npc:set_tip_text(manager.use_text)
+        else
+            npc:set_tip_text(npc:is_talk_enabled() and "character_use" or "")
+        end
+    end
+    return result
+end
+
+-- a peer's use never reaches this machine: the stock use of the npc runs here as the player who asked to talk, so the npc's voice line plays
+-- and an npc that does not talk to this player (a squad member sends them to its commander) opens no dialog
+function OnTalkRequest(player_id, npc_id)
+    local st = db.storage[npc_id]
+    local meet = st and st.meet
+    if not (meet and meet.meet_manager) then return true end
+    local npc = level.object_by_id(npc_id)
+    return IRunAs(level.object_by_id(player_id), npc, function()
+        meet.meet_manager.use = use_of(npc, meet)
+        OLD_usability(npc)
+        xr_meet.notify_on_use(npc, db.actor)
+        return npc:is_talk_enabled()
+    end)
+end
+
+function Patch()
+    xr_meet.init_meet = init_meet
+    if xrs_kill_wounded.Enable then
+        UnregisterScriptCallback("npc_on_update", OLD_surrender)
+        if IIsHost() then
+            RegisterScriptCallback("npc_on_update", surrender_update)
+            RegisterScriptCallback("coop_player_joined", surrender_joined)
+        else
+            RegisterScriptCallback("npc_on_net_spawn", surrender_spawned)
+            RegisterScriptCallback("actor_on_net_destroy", function() pending_surrender = {} end)
+        end
+    end
+    if not IIsHost() then
+        -- Traders have a separate binder and mob_trader graph, outside the NPC planner.
+        -- A peer cannot set their shared info flags, so replaying a farewell condlist here
+        -- would restart the sound every time its animation ends. World applies host sections.
+        bind_trader.trader_object_binder.update = object_binder.update
+        mob_trader.mob_trader.update = NOP
+        xr_motivator.motivator_binder.update = motivator_update
+        xr_meet.process_npc_usability = process_npc_usability
+        return
+    end
+
+    local manager = xr_meet.Cmeet_manager
+    -- the story id "actor" is the player the npc meets; named story victims keep their meaning
+    xr_meet.get_story_object = function(name)
+        if name == "actor" then return db.actor end
+        return get_story_object(name)
+    end
+    xr_meet.evaluator_contact.evaluate = evaluate
+    manager.update = as_meet_target(OLD_update, function(self) return self.npc end, true)
+    manager.set_start_distance = as_meet_target(OLD_start_distance, function(self) return self.npc end, true)
+    manager.update_state = as_meet_target(OLD_update_state, function(self) return self.npc end)
+    xr_meet.action_meet_wait.execute = as_meet_target(OLD_execute, function(self) return self.object end)
+end

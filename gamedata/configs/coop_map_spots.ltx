@@ -1,0 +1,37 @@
+; ЧТО: типы меток карты, общие для всех игроков.
+; ЗАЧЕМ: метку ставит host (тайник, торговец, переход, задание), а видеть её должны все.
+; КАК: в [shared_spots] одна строка — один тип метки (как в map_spots.xml). Больше ничего писать не надо: любое
+;   добавление, смена подсказки и удаление метки такого типа на host на объекте, который не игрок, доходит до всех,
+;   а вошедший игрок получает все такие метки сразу. Метки других типов остаются на машине, где их поставили.
+;
+; КАК ДОБАВИТЬ ДЛЯ МОДА: этот файл не правь. Положи рядом свой файл mod_coop_map_spots_<мод>.ltx, движок (DLTX) подмешает
+;   его сюда при загрузке. Секцию в нём пиши как @[секция]: так она создастся, если её здесь нет, и дополнится, если есть.
+;   ![секция] не годится: секцию, которой здесь нет, движок выбросит с предупреждением в логе. Строки мода, которого у
+;   игрока нет, ничего не делают.
+
+; map spot types the host shares with every player. The host sends each add, hint change and removal of such a spot on any
+; object that is not a player, and a joining player gets all of them. Other types stay on the machine that made them.
+[shared_spots]
+treasure
+treasure_searched
+treasure_unique
+treasure_player
+fast_travel
+ui_pda2_actor_sleep_location
+ui_pda2_special_location
+ui_pda2_trader_location
+ui_pda2_barman_location
+ui_pda2_mechanic_location
+ui_pda2_scout_location
+ui_pda2_quest_npc_location
+ui_pda2_medic_location
+ui_pda2_companion_location
+level_changer_down
+level_changer_down_left
+level_changer_left
+level_changer_left_up
+level_changer_right
+level_changer_right_down
+level_changer_up
+level_changer_up_right
+primary_object

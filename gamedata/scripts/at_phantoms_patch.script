@@ -1,0 +1,110 @@
+-- Phantoms: a player's low psy health calls phantoms to that player; the squads are the host's, and each one remembers whose phantom it is.
+
+local MAX_PER_PLAYER = 4
+local owners = {}
+
+local OLD_release = xcv_phantoms and xcv_phantoms.release_phantoms
+local OLD_spawn = xcv_phantoms and xcv_phantoms.spawn_xphantoms
+local OLD_script_target = sim_squad_scripted.sim_squad_scripted.get_script_target
+local OLD_current_task = sim_squad_scripted.sim_squad_scripted.get_current_task
+
+-- the provider's ledger holds `true` for a squad it has just made; here it holds the player the squad came for
+local function spawn_for(actor)
+    local live = 0
+    for _, owner in pairs(xcv_phantoms.spawned_phantoms) do
+        if owner == actor:id() then
+            live = live + 1
+        end
+    end
+    if live >= MAX_PER_PLAYER then
+        return
+    end
+    IRunAs(actor, nil, OLD_spawn)
+    for squad_id, owner in pairs(xcv_phantoms.spawned_phantoms) do
+        if owner == true then
+            xcv_phantoms.spawned_phantoms[squad_id] = actor:id()
+            CoopManager:rpc_all("at_phantoms_patch", "OnOwner", ISerialize({ squad = squad_id, owner = actor:id() }))
+        end
+    end
+end
+
+-- on every machine: whose phantom each squad is; the host tells a squad made now to everyone, and every live one to a player who joins later
+function OnOwner(data)
+    owners[data.squad] = data.owner
+end
+
+function OnOwners(data)
+    for squad_id, owner in pairs(data) do
+        owners[squad_id] = owner
+    end
+end
+
+local function player_joined(id)
+    local live = {}
+    for squad_id, owner in pairs(xcv_phantoms.spawned_phantoms) do
+        if type(owner) == "number" then live[squad_id] = owner end
+    end
+    if next(live) then IRpcToActor(CoopManager:Players()[id], "at_phantoms_patch", "OnOwners", ISerialize(live)) end
+end
+
+-- a phantom is seen, heard and felt only by the player it came for; a squad that goes online again is a new object, so it is hidden here each time
+local function hide_foreign(npc)
+    if not next(owners) then return end
+    local squad = get_object_squad(npc)
+    local owner = squad and owners[squad.id]
+    if not owner then return end
+    local player = CoopManager:Players()[owner]
+    if player and IsActorLocal(player) then return end
+    npc:set_local_hidden(true)
+end
+
+function OnSpawn()
+    if not IIsHost() then return end
+    spawn_for(CoopManager:RpcSender())
+end
+
+local function spawn_xphantoms()
+    if IIsHost() then
+        spawn_for(db.actor)
+    else
+        OnICustomScriptAction("at_phantoms_patch", "OnSpawn", "", true, 0)
+    end
+end
+
+-- touching a phantom or being hit by one is judged at the player it came for
+local function release_phantoms(obj, ...)
+    local squad = obj and get_object_squad(obj)
+    local owner_id = squad and xcv_phantoms.spawned_phantoms[squad.id]
+    local owner = owner_id and CoopManager:Players()[owner_id]
+    if owner then
+        return IRunAs(owner, nil, OLD_release, obj, ...)
+    end
+    return OLD_release(obj, ...)
+end
+
+function Patch()
+    if not xcv_phantoms then return end
+    xcv_phantoms.spawn_xphantoms = spawn_xphantoms
+    xcv_phantoms.release_phantoms = release_phantoms
+    RegisterScriptCallback("monster_on_update", hide_foreign)
+    RegisterScriptCallback("actor_on_net_destroy", function() owners = {} end)
+
+    if not IIsHost() then
+        return
+    end
+    RegisterScriptCallback("coop_player_joined", player_joined)
+    -- The provider needs se_actor's target methods; a peer CSE supplies only the movement destination.
+    sim_squad_scripted.sim_squad_scripted.get_script_target = function(self, ...)
+        local owner = xcv_phantoms.spawned_phantoms[self.id]
+        if owner then
+            return CoopManager:Players()[owner] and 0 or self.id
+        end
+        return OLD_script_target(self, ...)
+    end
+    sim_squad_scripted.sim_squad_scripted.get_current_task = function(self, ...)
+        local owner = self.assigned_target_id == 0 and xcv_phantoms.spawned_phantoms[self.id]
+        local actor = owner and CoopManager:Players()[owner]
+        if actor then return CALifeSmartTerrainTask(actor:game_vertex_id(), actor:level_vertex_id()) end
+        return OLD_current_task(self, ...)
+    end
+end

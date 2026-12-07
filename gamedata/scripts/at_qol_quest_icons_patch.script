@@ -1,0 +1,81 @@
+-- Quest icons: an item a task asks for carries a mark in the inventory; the tasks are the host's, so the host says which items are asked for and a peer draws the marks from that.
+
+local requested = {} -- the sections the host's open tasks ask for (a peer's copy, and the host's last broadcast)
+
+local OLD_update = task_manager.CRandomTask.update
+
+local function sections()
+    local result = {}
+    local host = level.object_by_id(0)
+    local data = alife_storage_manager.get_state()
+    for id, task in pairs(task_manager.get_task_manager().task_info) do
+        if task.last_check_task ~= "complete" and task.last_check_task ~= "fail" then
+            local fetch = load_var(host, id .. "_fetch")
+            if fetch then
+                result[fetch] = true
+            end
+            local delivery = load_var(host, id)
+            if type(delivery) == "table" and delivery.item_1_sec then
+                result[delivery.item_1_sec] = true
+            end
+            local multi = data.multifetch_data and data.multifetch_data[id]
+            for _, list in ipairs({ multi and multi.required_items or {}, multi and multi.optional_items or {} }) do
+                for _, item in pairs(list) do
+                    result[item.sec] = true
+                end
+            end
+        end
+    end
+    return result
+end
+
+-- HOST
+
+local function update(self, ...)
+    local result = OLD_update(self, ...)
+    local current = sections()
+    if ISerialize(current) ~= ISerialize(requested) then
+        requested = current
+        OnICustomScriptAction("at_qol_quest_icons_patch", "OnSections", ISerialize({ sections = requested }), false, 0)
+    end
+    return result
+end
+
+function RequestSections()
+    if not IIsHost() then return end
+    IRpcToActor(CoopManager:RpcSender(), "at_qol_quest_icons_patch", "OnSections", ISerialize({ sections = requested }))
+end
+
+-- PEER
+
+function OnSections(data)
+    if IIsHost() then
+        return
+    end
+    requested = data.sections
+    if GetActorMenu():IsShown() then
+        GetActorMenu():UpdateItems()
+    end
+end
+
+local function icon(_, _, section)
+    if requested[section] then
+        local axis = utils_xml.get_item_axis(section)
+        return { texture = "ui_inGame2_PDA_icon_Secondary_mission", x = axis.w - 13, y = 1, w = 12, h = 12 }
+    end
+end
+
+local function ask()
+    OnICustomScriptAction("at_qol_quest_icons_patch", "RequestSections", "", true, 0)
+end
+
+function Patch()
+    if not rax_icon_layers then return end
+    if IIsHost() then
+        task_manager.CRandomTask.update = update
+        return
+    end
+    -- the stock mark reads the tasks of this machine, which are not the host's
+    rax_icon_layers.icon_layers.fetch_item_icon = { icon }
+    RegisterScriptCallback("coop_alife_ready", ask)
+end

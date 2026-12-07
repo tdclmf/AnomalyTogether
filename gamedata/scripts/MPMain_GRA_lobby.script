@@ -1,0 +1,280 @@
+-- MPMain_GRA_lobby: waits for the party at raid start and after travelling to or from a lab.
+
+local COUNTDOWN_MS = 3000
+local MAX_ROWS = 6
+
+local lobby
+local arrived = false
+local waiting
+local screen
+local point = vector2()
+
+-- HOST
+
+function Open(resume)
+    if not IIsHost() then return end
+    lobby = { states = {}, resume = resume }
+end
+
+local function send_roster(joined, left)
+    local rows = {}
+    for id in pairs(CoopManager:Players()) do
+        if id ~= left and MPMain_GRA_patches.IsLobbyParticipant(id) then
+            rows[id] = lobby.states[id] or "loading"
+        end
+    end
+    -- The frame's cached roster may still be missing the new player.
+    if joined and MPMain_GRA_patches.IsLobbyParticipant(joined) then rows[joined] = "loading" end
+
+    local all_ready = true
+    for _, state in pairs(rows) do
+        all_ready = all_ready and state == "ready"
+    end
+    lobby.go_at = all_ready and (lobby.go_at or time_continual() + COUNTDOWN_MS) or nil
+    CoopManager:rpc_all("MPMain_GRA_lobby", "OnState", ISerialize({ rows = rows, go_in = lobby.go_at and lobby.go_at - time_continual() }))
+end
+
+function Arrived()
+    if not IIsHost() then return end
+    local player = CoopManager:RpcSender()
+    if not lobby then
+        -- a player who loaded after the start still waits: its copy of the raid record is the older one
+        IRpcToActor(player, "MPMain_GRA_lobby", "OnReleased", "")
+        return
+    end
+    lobby.states[player:id()] = "arrived"
+    if arrived then send_roster() end
+end
+
+function Ready(data)
+    if not IIsHost() then return end
+    if not lobby then return end
+    lobby.states[CoopManager:RpcSender():id()] = data.ready and "ready" or "arrived"
+    send_roster()
+end
+
+local function player_joined(id)
+    if not lobby then return end
+    lobby.states[id] = nil
+    if arrived then send_roster(id) end
+end
+
+local function player_left(id)
+    if not lobby then return end
+    lobby.states[id] = nil
+    for other in pairs(lobby.states) do
+        lobby.states[other] = "arrived"
+    end
+    if arrived then send_roster(nil, id) end
+end
+
+local function start_after_countdown()
+    if not lobby or not lobby.go_at or time_continual() < lobby.go_at then return end
+    local seconds = MPMain_GRA_patches.StartRaid()
+    if not seconds then return end
+    local resume = lobby.resume
+    lobby = nil
+    CoopManager:rpc_all("MPMain_GRA_lobby", "OnStarted", ISerialize({ seconds = seconds, resume = resume }))
+    if not resume then MPMain_GRA_patches.ApplyOutboundTravelTime() end
+end
+
+-- EVERY PLAYER
+
+local function ground_spawn()
+    -- Some raid entry points put the actor's feet below the static surface.
+    local actor = db.actor
+    local pos = actor:position()
+    local above = vector():set(pos.x, pos.y + 1, pos.z)
+    local floor = rq_result()
+    local clearance = 0.12
+    if not level.ray_pick(above, vector():set(0, -1, 0), 1 + clearance, rq_target.rqtStatic, floor, actor) then return end
+    pos.y = above.y - floor.range + clearance
+    actor:set_actor_position(pos)
+end
+
+-- a peer learns of the wait from the host's raid record it got with the level, before the first word of the lobby
+function Arrive()
+    arrived = true
+    if waiting == nil then
+        local record = alife_storage_manager.get_state().gra_raid
+        local staging = record ~= nil and record.phase == "staging"
+        local resuming = record ~= nil and record.phase == "raid" and record.resuming == true
+        waiting = lobby ~= nil or staging or resuming
+        if staging then ground_spawn() end
+    end
+    if IIsHost() then Arrived() end
+end
+
+local function pause_after_loading()
+    if not waiting then return end
+    local pda = ActorMenu.get_pda_menu()
+    if pda:IsShown() then pda:HideDialog() end
+    CoopManager:pause_game(true)
+end
+
+function OnState(data)
+    -- a player who sits the raid out waits too, and sees who it is waiting for
+    if not arrived or not (data.rows[AC_ID] or waiting) then return end
+    if screen and not screen:IsShown() then screen:Close() end
+    if not screen then
+        screen = LobbyScreen()
+        screen:ShowDialog(true)
+        Register_UI("GRALobby", "MPMain_GRA_lobby")
+    end
+    screen:Apply(data)
+end
+
+function OnReleased()
+    waiting = false
+    if screen then screen:Close() end
+    CoopManager:pause_game(false)
+end
+
+function OnStarted(data)
+    OnReleased()
+    raid_main.raid_timer = data.seconds
+    if not data.resume then
+        MPMain_GRA_patches.CaptureRaidReportStart()
+        MPMain_GRA_patches.ShowIntro()
+    end
+end
+
+local function leave_level()
+    if screen then screen:Close() end
+    lobby, arrived, waiting = nil, false, nil
+end
+
+-- WINDOW
+
+local function upper_cp1251(text)
+    local upper = text:upper():gsub("[\224-\255]", function(letter) return string.char(letter:byte() - 32) end)
+    return (upper:gsub("\184", "\168"))
+end
+
+class "LobbyScreen" (CUIScriptWnd)
+
+function LobbyScreen:__init() super()
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+    self:SetAutoDelete(true)
+    self:AllowWorkInPause(true)
+    self.xml = CScriptXmlInit()
+    local xml = self.xml
+    xml:ParseFile("ui_at_lobby.xml")
+    local level_name = level.name()
+    for _, name in ipairs({ "shade", "shade_v", "head_line" }) do xml:InitStatic("lobby:" .. name, self) end
+    for _, name in ipairs({ "eyebrow", "head" }) do xml:InitTextWnd("lobby:" .. name, self) end
+    xml:InitTextWnd("lobby:title", self):SetText(upper_cp1251(game.translate_string(level_name)))
+    xml:InitTextWnd("lobby:subtitle", self):SetText(game.translate_string("st_raid_map_level_tier_name_" .. raid_utils.get_raid_sim(level_name, true).level_tier))
+    self.label = xml:InitTextWnd("lobby:label", self)
+    self.fraction = xml:InitTextWnd("lobby:fraction", self)
+    self.hint = xml:InitTextWnd("lobby:hint", self)
+    self.bar = xml:InitProgressBar("lobby:bar", self)
+    for _, name in ipairs({ "ready", "cancel" }) do
+        self[name] = xml:Init3tButton("lobby:" .. name, self)
+        self:Register(self[name], name)
+        self:AddCallback(name, ui_events.BUTTON_CLICKED, self.ToggleReady, self)
+    end
+    self.home = xml:Init3tButton("lobby:home", self)
+    self.home:Show(IIsHost() and not lobby.resume)
+    self:Register(self.home, "home")
+    self:AddCallback("home", ui_events.BUTTON_CLICKED, function() self.confirm:ShowDialog(true) end, self)
+    self.confirm = CUIMessageBoxEx()
+    self.confirm:AllowWorkInPause(true)
+    self:Register(self.confirm, "home_confirm")
+    self:AddCallback("home_confirm", ui_events.MESSAGE_BOX_YES_CLICKED, MPMain_GRA_patches.CancelRaidFromLobby, self)
+    self.confirm:InitMessageBox("message_box_yes_no")
+    self.confirm:SetText(game.translate_string("st_gra_lobby_home_confirm"))
+end
+
+function LobbyScreen:Close()
+    if self.confirm:IsShown() then self.confirm:HideDialog() end
+    if self:IsShown() then self:HideDialog() end
+    Unregister_UI("GRALobby")
+    screen = nil
+end
+
+function LobbyScreen:Apply(data)
+    local me, ids = db.actor:id(), {}
+    for id in pairs(data.rows) do
+        if id ~= me then ids[#ids + 1] = id end
+    end
+    table.sort(ids)
+    if data.rows[me] then table.insert(ids, 1, me) end
+    self.mine, self.go_at = data.rows[me], data.go_in and time_continual() + data.go_in
+
+    if self.list then self:DetachChild(self.list) end
+    self.list = self.xml:InitStatic("lobby:list", self)
+    local ready = 0
+    for i, id in ipairs(ids) do
+        local state = data.rows[id]
+        if state == "ready" then ready = ready + 1 end
+        if i <= MAX_ROWS then self:Row(i, id, state) end
+    end
+
+    self.bar:SetProgressPos(ready / #ids)
+    self.label:SetText(game.translate_string(self.go_at and "st_gra_lobby_countdown" or "st_gra_lobby_progress"))
+    self.fraction:SetText(ready .. " / " .. #ids)
+    self.ready:Show(self.mine ~= nil and self.mine ~= "ready")
+    self.cancel:Show(self.mine == "ready")
+end
+
+function LobbyScreen:Row(i, id, state)
+    local xml = self.xml
+    local row = xml:InitStatic("lobby:row", self.list)
+    row:SetWndPos(point:set(0, (i - 1) * row:GetHeight()))
+    local own = id == db.actor:id()
+    if own then
+        xml:InitStatic("lobby:row:glow", row)
+        xml:InitStatic("lobby:row:bar", row)
+    end
+    local name = xml:InitTextWnd("lobby:row:name", row)
+    name:SetEllipsis(true)
+    name:SetText(CoopManager:name(id))
+    if own then xml:InitTextWnd("lobby:row:you", row) end
+    local dim = state == "loading" and "_dim" or ""
+    local mark = xml:InitStatic(state == "ready" and "lobby:row:check" or "lobby:row:dash" .. dim, row)
+    if state == "ready" then mark:SetWndSize(point:set(mark:GetHeight() * utils_xml.screen_ratio(), mark:GetHeight())) end
+    xml:InitTextWnd("lobby:row:status" .. dim, row):SetText(game.translate_string("st_gra_lobby_" .. state))
+    xml:InitStatic("lobby:row:line", row)
+end
+
+function LobbyScreen:ToggleReady()
+    if not self.mine then return end
+    local data = { ready = self.mine ~= "ready" }
+    if IIsHost() then
+        Ready(data)
+    else
+        OnICustomScriptAction("MPMain_GRA_lobby", "Ready", ISerialize(data), true, 0)
+    end
+end
+
+function LobbyScreen:Update()
+    CUIScriptWnd.Update(self)
+    self.hint:Show(CoopManager:is_downed(AC_ID))
+    if self.go_at then
+        self.fraction:SetText(string.format(game.translate_string("st_gra_lobby_seconds"), math.max(0, math.ceil((self.go_at - time_continual()) / 1000))))
+    end
+end
+
+function LobbyScreen:OnKeyboard(dik, action)
+    local bind = dik_to_bind(dik)
+    if bind == key_bindings.kCHAT or bind == key_bindings.kCHAT_TEAM then return false end
+    CUIScriptWnd.OnKeyboard(self, dik, action)
+    if action == ui_events.WINDOW_KEY_PRESSED then
+        if dik == DIK_keys.DIK_RETURN or dik == DIK_keys.DIK_NUMPADENTER then
+            self:ToggleReady()
+        elseif dik == DIK_keys.DIK_ESCAPE then
+            exec_console_cmd("main_menu on")
+        end
+    end
+    return true
+end
+
+function Patch()
+    RegisterScriptCallback("on_loading_screen_key_prompt", pause_after_loading)
+    RegisterScriptCallback("actor_on_net_destroy", leave_level)
+    if not IIsHost() then return end
+    RegisterScriptCallback("coop_paused_frame", start_after_countdown)
+    RegisterScriptCallback("coop_player_joined", player_joined)
+    RegisterScriptCallback("coop_player_left", player_left)
+end

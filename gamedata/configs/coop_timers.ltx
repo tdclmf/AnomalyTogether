@@ -1,0 +1,13 @@
+; ЧТО: скрипты со своими CreateTimeEvent/RemoveTimeEvent/ResetTimeEvent, а не глобальными.
+; ЗАЧЕМ: host часто выполняет код от имени другого игрока (IRunAs). Таймер, созданный внутри, должен сработать потом от
+;   имени того же игрока. Глобальные таймеры ядро подменяет само, а таймеры скриптов из этого списка — дополнительно.
+; КАК: в [timer_modules] одна строка — имя скрипта. Скрипт, которого нет, пропускается.
+;
+; КАК ДОБАВИТЬ ДЛЯ МОДА: этот файл не правь. Положи рядом свой файл mod_coop_timers_<мод>.ltx, движок (DLTX) подмешает
+;   его сюда при загрузке. Секцию в нём пиши как @[секция]: так она создастся, если её здесь нет, и дополнится, если есть.
+;   ![секция] не годится: секцию, которой здесь нет, движок выбросит с предупреждением в логе. Строки мода, которого у
+;   игрока нет, ничего не делают.
+
+; scripts with their own CreateTimeEvent/RemoveTimeEvent/ResetTimeEvent: IRunAs makes the timers of these run as the player too
+; a mod adds its own with configs/mod_coop_timers_<mod>.ltx under @[timer_modules]; a script that is not installed is skipped
+[timer_modules]

@@ -1,0 +1,26 @@
+<string_table>
+
+	<string id="st_coop_transfer_invitation">
+		<text>Перейти на локацию «%s»?</text>
+	</string>
+
+	<string id="st_coop_transfer_gather">
+		<text>Переход откроется, когда все игроки будут здесь</text>
+	</string>
+	<string id="st_coop_transfer_waiting">
+		<text>Ожидаем игроков для перехода на локацию «%s»: %s</text>
+	</string>
+	<string id="st_coop_transfer_committing">
+		<text>Переход на следующую локацию...</text>
+	</string>
+	<string id="st_coop_transfer_busy">
+		<text>Переход уже начат другим игроком.</text>
+	</string>
+	<string id="st_coop_transfer_refused">
+		<text>Этот переход ведёт туда, куда хост не может попасть.</text>
+	</string>
+	<string id="st_coop_transfer_cancelled">
+		<text>Переход отменён.</text>
+	</string>
+
+</string_table>

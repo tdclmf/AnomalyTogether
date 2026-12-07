@@ -1,0 +1,64 @@
+-- Dismemberment: the mod decides what comes off, the host makes the limbs and the engine throws them; blood and wallmarks show on every machine.
+
+-- the mod's own timers hide bones and drop blood keys: they belong to the world, not to the player the death runs as
+local OLD_CreateTimeEvent = _G.CreateTimeEvent
+local OLD_play_particles = dismemb and dismemb.play_particles
+
+-- the mod pushes a limb with a scripted hit that waits for the limb to appear; here the push is the engine's
+local function play_meshes(npc, meshes, position)
+    if not dismemb_mcm.get_config("enable_meshes") then return end
+    local direction = dismemb.wound_t[npc:id()].direction
+    local lifetime = dismemb_mcm.get_config("meshes_lifetime")
+    for index, mesh in ipairs(dismemb.shuffle_t(meshes)) do
+        local offset = (index - 2) * 0.1
+        local start = vector():set(position.x + offset, position.y, position.z + offset)
+        local limb = alife_create("limb_obj_" .. mesh, start, npc:level_vertex_id(), npc:game_vertex_id())
+        if limb then
+            local params = dismemb.meshes_params[mesh]
+            local weakest = params and params[2] or 30
+            local strongest = math.max(weakest, params and params[3] or 80)
+            CoopManager:launch(limb.id, direction, math.random(weakest, strongest))
+            dismemb.obj_t[limb.id] = lifetime
+            dismemb.obj_wm[limb.id] = mesh
+            OLD_CreateTimeEvent("remove_obj_wm_key", "remove_obj_wm_key_" .. limb.id, 4, dismemb.remove_wm_obj_keys, limb.id)
+        end
+    end
+end
+
+local function play_particles(pos)
+    CoopManager:rpc_all("at_dismemb_patch", "OnParticles", ISerialize({ x = pos.x, y = pos.y, z = pos.z }))
+end
+
+local function place_skeleton(_, corpse, section, start, dir, size, ttl)
+    CoopManager:rpc_all("at_dismemb_patch", "OnSkeletonWallmark", ISerialize({ id = corpse:id(), section = section,
+        x = start.x, y = start.y, z = start.z, dx = dir.x, dy = dir.y, dz = dir.z, size = size, ttl = ttl }))
+end
+
+local function place(_, dir, start, dist, size, section, limb, ttl)
+    CoopManager:rpc_all("at_dismemb_patch", "OnWallmark", ISerialize({ id = limb:id(), section = section,
+        x = start.x, y = start.y, z = start.z, dx = dir.x, dy = dir.y, dz = dir.z, dist = dist, size = size, ttl = ttl }))
+end
+
+local wallmarks = { place_skeleton = place_skeleton, place = place }
+
+function OnParticles(data)
+    OLD_play_particles(vector():set(data.x, data.y, data.z))
+end
+
+function OnSkeletonWallmark(data)
+    wallmarks_manager():place_skeleton(level.object_by_id(data.id), data.section, vector():set(data.x, data.y, data.z),
+        vector():set(data.dx, data.dy, data.dz), data.size, data.ttl)
+end
+
+function OnWallmark(data)
+    wallmarks_manager():place(vector():set(data.dx, data.dy, data.dz), vector():set(data.x, data.y, data.z),
+        data.dist, data.size, data.section, level.object_by_id(data.id), data.ttl, true)
+end
+
+function Patch()
+    if not dismemb or not IIsHost() then return end
+    dismemb.CreateTimeEvent = OLD_CreateTimeEvent
+    dismemb.play_meshes = play_meshes
+    dismemb.play_particles = play_particles
+    dismemb.wallmarks_manager = function() return wallmarks end
+end

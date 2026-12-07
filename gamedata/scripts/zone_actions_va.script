@@ -1,0 +1,82 @@
+-- IS owns these reversible gates; no Voiced Actor or BHS files are replaced.
+local hooks,owners={},{}
+local next_install=0
+
+local function enabled()
+    local value=zone_actions.option("disable_voiced_actor")
+    return value==nil or value==true
+end
+
+local function gate(module,field)
+    local original=rawget(module,field)
+    local state=owners[module]
+    if state and state[field] and original==state[field].wrapper then return end
+    if type(original)~="function" then return end
+    local hook={active=true,module=module,field=field,original=original}
+    hook.wrapper=function(...)
+        if hook.active and enabled() then return false end
+        return original(...)
+    end
+    hooks[#hooks+1]=hook
+    if not state then state={};owners[module]=state end
+    state[field]=hook
+    module[field]=hook.wrapper
+end
+
+local function stop_current(module)
+    -- Refined exposes its own sound. Legacy VA keeps it private: the gate
+    -- prevents all new lines; fully restart the game when installing IS.
+    local sound=rawget(module,"file_to_say")
+    if sound then
+        local ok,err=pcall(function()
+            if sound:playing() then sound:stop() end
+        end)
+        if not ok then printf("[ZoneActions] VA sound stop unavailable: %s",tostring(err)) end
+    end
+end
+
+function reset()
+    for i=#hooks,1,-1 do
+        local hook=hooks[i]
+        hook.active=false
+        -- Keep later third-party wrappers in place. Buried IS gates become
+        -- passive forwarding functions when ownership has changed.
+        if rawget(hook.module,hook.field)==hook.wrapper then
+            hook.module[hook.field]=hook.original
+        end
+    end
+    hooks,owners={},{}
+    next_install=0
+end
+
+function update(force)
+    if not enabled() then
+        if #hooks>0 then reset() end
+        return
+    end
+    local now=time_global()
+    if not force and now<next_install then return end
+    next_install=now+1000
+    local seen={}
+    for _,name in ipairs({"agdd_voiced_actor","AGDD_voiced_actor"}) do
+        local module=rawget(_G,name)
+        if type(module)=="table" and not seen[module] then
+            seen[module]=true
+            -- Refined's outer actor_speak restores its shuffle pick on false.
+            -- Gating the inner function keeps that bookkeeping intact.
+            if type(rawget(module,"actor_speak_base"))=="function" then
+                gate(module,"actor_speak_base")
+            else
+                gate(module,"actor_speak")
+            end
+            stop_current(module)
+        end
+    end
+    local injuries=rawget(_G,"zzz_player_injuries")
+    if type(injuries)=="table" then
+        -- Legacy BHS can bypass VA for wounded footsteps. This entry point is
+        -- voice-only: injury calculation and tinnitus stay intact.
+        gate(injuries,"play_actor_on_footstep_voice_over")
+        stop_current(injuries)
+    end
+end

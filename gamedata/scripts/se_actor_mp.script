@@ -1,0 +1,52 @@
+-- Server class of a peer's actor: a simulation target like the host's se_actor.
+
+class "se_actor_mp" (cse_actor_mp)
+
+function se_actor_mp:__init(section) super(section)
+end
+
+function se_actor_mp:on_register()
+    cse_actor_mp.on_register(self)
+    simulation_objects.register(self)
+end
+
+function se_actor_mp:on_unregister()
+    simulation_objects.unregister(self)
+    cse_actor_mp.on_unregister(self)
+end
+
+function se_actor_mp:get_location()
+    return self.position, self.m_level_vertex_id, self.m_game_vertex_id
+end
+
+function se_actor_mp:am_i_reached(squad)
+    return false
+end
+
+function se_actor_mp:on_after_reach(squad)
+end
+
+function se_actor_mp:on_reach_target(squad)
+    squad:set_location_types()
+    for k in squad:squad_members() do
+        if db.offline_objects[k.id] then empty_table(db.offline_objects[k.id]) end
+        db.spawned_vertex_by_id[k.id] = nil
+    end
+    SIMBOARD:assign_squad_to_smart(squad, nil)
+end
+
+function se_actor_mp:get_alife_task()
+    return CALifeSmartTerrainTask(self.m_game_vertex_id, self.m_level_vertex_id)
+end
+
+function se_actor_mp:sim_available()
+    return true
+end
+
+function se_actor_mp:target_precondition(squad)
+    return false
+end
+
+function se_actor_mp:evaluate_prior(squad)
+    return simulation_objects.evaluate_prior(self, squad)
+end

@@ -1,0 +1,402 @@
+-- Debug UI belongs to its player; the host authorizes shared mutations.
+
+local OLD_basic = ui_debug_launcher.spawn_basic_equipment
+local OLD_command = debug_cmd_list.command_give
+local OLD_equipment_apply = ui_debug_item.UIItemEditor.OnButton_Apply
+local OLD_equipment_refresh = ui_debug_item.UIItemEditor.Refresh_Item
+local OLD_faction = ui_debug_launcher.UIDebug_FactionSwitch.OnButton_Faction
+local OLD_item_spawn = ui_debug_launcher.UIDebug_ItemSpawn.Spawn
+local OLD_logic_revert = ui_debug_launcher.UIDebug_Executer.OnLogicRevert
+local OLD_logic_set = ui_debug_launcher.UIDebug_Executer.OnLogicSet
+local OLD_object_spawn = ui_debug_launcher.UIDebug_ObjSpawn.Spawn
+local OLD_output = ui_debug_launcher.send_output
+local OLD_respawn = ui_debug_launcher.toggle_respawn
+local OLD_set_weather = level.set_weather
+local OLD_weather = { set_value_numric = weather.set_value_numric, set_value_vector = weather.set_value_vector,
+    set_value_string = weather.set_value_string, sun_time = weather.sun_time, pause = weather.pause }
+local OLD_menu_execute = ui_debug_launcher.UIDebugMain.Execute
+local OLD_spawn_keyboard = ui_debug_launcher.UIDebug_ItemSpawn.OnKeyboard
+local OLD_is_enemy = xr_combat_ignore.is_enemy
+local OLD_actor_hit = CActor__BeforeHitCallback
+local OLD_psy_health = arszi_psy.manage_psy_health
+local OLD_pause_engine = ui_debug_weather.WeatherEditor.PauseEngine
+local target_actions = {}
+local debug_commands = {
+    community = true, spawn = true, attach = true, detach = true, squad = true, alife = true,
+    surge = true, psi_storm = true, fallout = true, crow = true, heli = true, weather = true,
+    time = true, money = true, level = true, info = true, inventory_owner = true, wound = true,
+    alife_release = true, release_id = true, set_rank = true, set_rep = true,
+    test_squad = true, toggle_all_talk = true, teleport = true,
+}
+local aim_distance
+local config_overrides = {}
+local invisible = {}
+
+local function request(data)
+    if not CoopManager:debug_allowed() then return end
+    if IIsHost() then return OnDebugAction(data) end
+    OnICustomScriptAction("MPMain_Debug_STOGETHER", "OnDebugAction", ISerialize(data), true, 0)
+end
+
+local function config_snapshot(keys)
+    local snapshot = {}
+    ini_sys:section_for_each(function(section)
+        for key in pairs(keys) do
+            if ini_sys:line_exist(section, key) then
+                snapshot[section] = snapshot[section] or {}
+                snapshot[section][key] = ini_sys:r_string(section, key)
+            end
+        end
+    end)
+    return snapshot
+end
+
+local function send_config(rows, actor)
+    if #rows == 0 then return end
+    if actor then IRpcToActor(actor, "MPMain_Debug_STOGETHER", "OnDebugConfig", ISerialize(rows))
+    else OnICustomScriptAction("MPMain_Debug_STOGETHER", "OnDebugConfig", ISerialize(rows), false, 0) end
+end
+
+function OnDebugConfig(rows)
+    if IIsHost() then return end
+    local ini = system_ini()
+    -- Baseline system-INI invariant: read-only, duplicate overrides off; w_string accepts existing keys only.
+    ini:set_readonly(false)
+    ini:set_override_names(true)
+    for _, row in ipairs(rows) do ini:w_string(row.section, row.key, row.value) end
+    ini:set_override_names(false)
+    ini:set_readonly(true)
+    -- Cached Lua reads must see the same system INI as the next native item spawn.
+    empty_table(INISYS_CACHE)
+end
+
+function OnDebugOutput(data)
+    OLD_output("%s", data.text)
+end
+
+local function output(actor, value, ...)
+    local message = strformat(tostring(value), ...)
+    if IsActorLocal(actor) then OLD_output("%s", message)
+    else IRpcToActor(actor, "MPMain_Debug_STOGETHER", "OnDebugOutput", ISerialize({ text = message })) end
+end
+
+local function checkbox(value)
+    return { GetCheck = function() return value == true end }
+end
+
+local function text(value)
+    return { GetText = function() return value or "" end }
+end
+
+local function spawn_ui(data, actor)
+    return { dl4_chk_p = checkbox(data.point), dl4_chk_i = checkbox(not data.point),
+        d14_chk_s = checkbox(data.smart), d15_chk_p = checkbox(data.point),
+        d15_chk_n = checkbox(data.nearby), d14_list_smrt = text(data.smart_name),
+        SetMsg = function(_, message) output(actor, "%s", message) end }
+end
+
+local function target_action(data, actor)
+    local target = data.target and level.object_by_id(data.target)
+    local other = data.previous and level.object_by_id(data.previous) or actor
+    if not target or not other then return end
+    if data.action == "kill_npc" then
+        if not IsPlayer(target:id()) and (IsStalker(target) or IsMonster(target)) and target:alive() then target:kill(target) end
+    elseif data.action == "release_obj" then
+        if not IsPlayer(target:id()) then alife_release_id(target:id()) end
+    elseif data.action == "force_trade_rf" then
+        if IsStalker(target) then trade_manager.update(target, true) end
+    elseif data.action == "set_npc_companion" then
+        if IsStalker(target) and dialogs_axr_companion.is_non_story(nil, target)
+            and dialogs_axr_companion.is_not_actor_companion(nil, target)
+            and dialogs_axr_companion.is_not_hostage_task_giver(actor, target) then
+            dialogs_axr_companion.become_actor_companion(actor, target)
+        end
+    elseif data.action == "set_relation" then
+        ui_debug_launcher.set_relation_npc_npc(target, other, data.value)
+    elseif data.action == "set_goodwill" then
+        ui_debug_launcher.set_goodwill_npc_npc(target, other, data.value)
+    elseif data.action == "set_goodwill_squad" then
+        ui_debug_launcher.set_goodwill_squad_npc(target, other, data.value)
+    end
+end
+
+local function equipment(data, actor)
+    local item = level.object_by_id(data.item)
+    if not item then return end
+    local params = ui_debug_item.parameters[data.kind]
+    local section = ini_sys:r_string_ex(item:section(), "parent_section") or item:section()
+    local values, previous, keys = {}, {}, {}
+    for key, spec in pairs(params) do
+        if spec.type then
+            local source = spec.from and ini_sys:r_string_ex(section, spec.from) or section
+            local raw = ini_sys:r_string_ex(source, key)
+            local current = {}
+            if spec.type == 0 then current[1] = raw or spec.def[1]
+            else
+                for value in string.gmatch(raw or "", "[^,]+") do current[#current + 1] = tonumber(value) end
+                if #current == 0 then for i, value in ipairs(spec.def) do current[i] = value end end
+            end
+            values[key], previous[key] = {}, current
+            for i, value in ipairs(current) do values[key][i] = value end
+        end
+    end
+    for key, row in pairs(data.edits) do
+        values[key], keys[key] = row, true
+    end
+    if not next(keys) then return end
+    local before = config_snapshot(keys)
+    local refresh = false
+    local proxy = { id = item:id(), section = section, item_type = data.kind, value_g = values, value_tmp = previous,
+        Send_MSG = function(_, message, ...) output(actor, message, ...) end,
+        Close = function() end, Refresh_Item = function() refresh = true end }
+    OLD_equipment_apply(proxy)
+    local after = config_snapshot(keys)
+    local changes = {}
+    for changed, rows in pairs(after) do
+        for key, value in pairs(rows) do
+            if not before[changed] or before[changed][key] ~= value then
+                changes[#changes + 1] = { section = changed, key = key, value = value }
+                config_overrides[changed] = config_overrides[changed] or {}
+                config_overrides[changed][key] = value
+            end
+        end
+    end
+    send_config(changes)
+    if refresh then
+        -- stock Refresh_Item reads this module-level name for the silencer and launcher sections
+        ui_debug_item.sec = item:section()
+        OLD_equipment_refresh(proxy)
+    end
+end
+
+local function edit_weather(data)
+    if data.kind == "cycle" then OLD_set_weather(data.values[1], data.values[2])
+    elseif data.key then OLD_weather[data.kind](data.key, unpack(data.values))
+    else OLD_weather[data.kind](unpack(data.values)) end
+    weather.publish()
+end
+
+local function execute(data, actor)
+    if data.op == "invisible" then
+        invisible[actor:id()] = data.enabled or nil
+    elseif data.op == "item" or data.op == "object" then
+        aim_distance = data.distance
+        return (data.op == "item" and OLD_item_spawn or OLD_object_spawn)(spawn_ui(data, actor), data.section)
+    elseif data.op == "target" then
+        return target_action(data, actor)
+    elseif data.op == "command" then
+        local owner = { msg = {}, console_size = 35, SendOutput = function(_, ...) output(actor, ...) end,
+            SendOutputList = function(_, rows, first, last)
+                for i = first or 1, last or #rows do output(actor, "%s", rows[i]) end
+            end }
+        local result = OLD_command(data.command, data.args, owner, data.params or {})
+        if result then output(actor, "%s", tostring(result)) end
+        return result
+    elseif data.op == "basic" then
+        return OLD_basic()
+    elseif data.op == "respawn" then
+        return OLD_respawn()
+    elseif data.op == "faction" then
+        return OLD_faction({ npc_id = data.target, Close = function() end }, data.faction)
+    elseif data.op == "logic" then
+        if data.revert then return OLD_logic_revert({ id = data.target, SetMsg = function(_, message) output(actor, "%s", message) end }) end
+        return OLD_logic_set({ id = data.target, dl1_sec_input = text(data.section), dl1_logic_input = text(data.logic),
+            dl1_file_input = text(data.file), SetMsg = function(_, message) output(actor, "%s", message) end })
+    elseif data.op == "equipment" then
+        return equipment(data, actor)
+    elseif data.op == "weather" then
+        return edit_weather(data)
+    end
+end
+
+local function player_joined(id)
+    local rows = {}
+    for section, values in pairs(config_overrides) do
+        for key, value in pairs(values) do rows[#rows + 1] = { section = section, key = key, value = value } end
+    end
+    send_config(rows, CoopManager:Players()[id])
+end
+
+function OnDebugAction(data)
+    if not IIsHost() then return end
+    local actor = CoopManager:RpcSender()
+    if not CoopManager:debug_allowed() then return end
+    return IRunAs(actor, data.target and level.object_by_id(data.target), execute, data, actor)
+end
+
+-- the console flag is read once per tick: six wrapped functions ask on every actor update
+local god_tick, god_flag
+local function god_enabled()
+    local now = time_global()
+    if god_tick ~= now then
+        god_tick = now
+        god_flag = CoopManager:debug_allowed() and get_console_cmd(1, "g_god") == true
+    end
+    return god_flag
+end
+
+local function god(actor)
+    -- These console bits already use baseline native replication. Do not send a
+    -- second God/Ammo/NoClip protocol or borrow the host's flag for a remote actor.
+    return actor and god_enabled() and IsActorLocal(actor)
+end
+
+function Patch()
+    local ui = ui_debug_launcher
+    ui.send_output = function(value, ...)
+        return output(CoopManager:RpcSender(), value, ...)
+    end
+    for _, name in ipairs({ "kill_npc", "release_obj", "force_trade_rf", "set_npc_companion",
+        "set_relation", "set_goodwill", "set_goodwill_squad" }) do
+        target_actions[ui[name]] = name
+    end
+    ui.UIDebugMain.Execute = function(self, tab, index)
+        if not CoopManager:debug_allowed() then return end
+        local entry = ui.content[tab][index]
+        local action = entry.functor and target_actions[entry.functor[1]]
+        if action then
+            request({ op = "target", action = action, target = ui.o1 and ui.o1:id(), previous = ui.o2 and ui.o2:id(), value = entry.functor[2] })
+            if entry.hide_ui == 1 or entry.hide_ui == 2 then self:Close(entry.hide_ui) end
+            return
+        end
+        return OLD_menu_execute(self, tab, index)
+    end
+    -- the stock spawners read the requester's camera and cursor distance
+    local aim_env = getfenv(OLD_item_spawn)
+    -- the launcher reads only cam_dir and is_paused from the device
+    aim_env.device = function()
+        return { cam_dir = CoopManager:camera_dir(db.actor:id()), is_paused = function() return device():is_paused() end }
+    end
+    aim_env.level = setmetatable({ get_target_dist = function() return aim_distance end }, { __index = level })
+    ui.UIDebug_ItemSpawn.Spawn = function(self, section)
+        request({ op = "item", section = section, point = self.dl4_chk_p:GetCheck(), distance = level.get_target_dist() })
+    end
+    ui.UIDebug_ObjSpawn.Spawn = function(self, section)
+        request({ op = "object", section = section, point = self.d15_chk_p:GetCheck(), smart = self.d14_chk_s:GetCheck(),
+            nearby = self.d15_chk_n:GetCheck(), smart_name = self.d14_list_smrt:GetText(), distance = level.get_target_dist() })
+    end
+    ui.UIDebug_ItemSpawn.OnKeyboard = function(self, dik, event)
+        if event == ui_events.WINDOW_KEY_PRESSED and dik == DIK_keys[ui.spawn_all_key] and self.index then
+            for _, cell in pairs(self.d2_CC.cell) do if cell.section then self:Spawn(cell.section) end end
+            return true
+        end
+        return OLD_spawn_keyboard(self, dik, event)
+    end
+    ui.spawn_basic_equipment = function() request({ op = "basic" }) end
+    -- stock also calls this for a test map while the actor is still registering: only a peer's goes as a request
+    if not IIsHost() then ui.toggle_respawn = function() request({ op = "respawn" }) end end
+    for _, rows in pairs(ui.content) do
+        for _, row in ipairs(rows) do
+            if row.functor and row.functor[1] == OLD_basic then row.functor[1] = ui.spawn_basic_equipment end
+            if row.functor and row.functor[1] == OLD_respawn then row.functor[1] = ui.toggle_respawn end
+        end
+    end
+    debug_cmd_list.command_give = function(name, args, owner, params)
+        if not CoopManager:debug_allowed() then return end
+        local state = string.match(args, "^%s*(on)%s*$") or string.match(args, "^%s*(off)%s*$")
+        if state and name == "invisible" then
+            request({ op = "invisible", enabled = state == "on" })
+            return "Incognito request sent"
+        elseif state and name == "god" then
+            exec_console_cmd("g_god " .. state)
+            return "God mode request sent"
+        end
+        -- Free-form Lua, console text, reports, file tools and visual editors run in their owning process.
+        if not debug_commands[name] then return OLD_command(name, args, owner, params) end
+        return request({ op = "command", command = name, args = args, params = params })
+    end
+    ui.UIDebug_FactionSwitch.OnButton_Faction = function(self, faction)
+        request({ op = "faction", faction = faction, target = self.npc_id })
+        self:Close()
+    end
+    ui.UIDebug_Executer.OnLogicSet = function(self)
+        request({ op = "logic", target = self.id,
+            section = self.dl1_sec_input:GetText(), logic = self.dl1_logic_input:GetText(), file = self.dl1_file_input:GetText() })
+    end
+    ui.UIDebug_Executer.OnLogicRevert = function(self)
+        request({ op = "logic", target = self.id, revert = true })
+    end
+    xr_combat_ignore.is_enemy = function(npc, target, ...)
+        if target and invisible[target:id()] then return false end
+        return OLD_is_enemy(npc, target, ...)
+    end
+    RegisterScriptCallback("coop_player_left", function(id) invisible[id] = nil end)
+    if IIsHost() then
+        RegisterScriptCallback("coop_player_joined", player_joined)
+    end
+
+    _G.CActor__BeforeHitCallback = function(actor, ...)
+        -- Protect the owner's BHS/provider chain. Native slowmo/presentation
+        -- occurs before this hook at 776cb18 and cannot be cancelled here.
+        if god(actor) then return false end
+        return OLD_actor_hit(actor, ...)
+    end
+    for _, name in ipairs({ "Update_Rad", "Update_Bleeding", "Update_Blood", "Update_Impact", "Update_Breathing" }) do
+        local original = actor_effects[name]
+        actor_effects[name] = function(actor, ...)
+            if not god(actor) then return original(actor, ...) end
+            for _, id in ipairs({ 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2020 }) do level.remove_pp_effector(id) end
+            level.remove_cam_effector(999)
+            level.remove_cam_effector(1001)
+            for i = 1, 4 do get_hud():RemoveCustomStatic("hud_blood" .. i) end
+        end
+    end
+    arszi_psy.manage_psy_health = function(...)
+        if god(db.actor) then return arszi_psy.set_psy_health(1) end
+        return OLD_psy_health(...)
+    end
+
+    ui_debug_item.UIItemEditor.OnButton_Apply = function(self)
+        local changes = {}
+        for key, spec in pairs(ui_debug_item.parameters[self.item_type] or {}) do
+            if spec.type and self.value_g[key] and self.value_tmp[key] then
+                for i, value in ipairs(self.value_g[key]) do
+                    if value ~= self.value_tmp[key][i] then changes[key] = self.value_g[key]; break end
+                end
+            end
+        end
+        request({ op = "equipment", item = self.id, kind = self.item_type, edits = changes, animations = actor_effects.is_animations_on() })
+    end
+
+    -- the editors' own weather calls go to the host: the editor modules see these in place of the engine namespaces
+    local editor_weather = setmetatable({}, { __index = weather })
+    for kind, original in pairs(OLD_weather) do
+        editor_weather[kind] = function(...)
+            if not IIsHost() then
+                local args = { ... }
+                local key
+                if kind ~= "sun_time" and kind ~= "pause" then key = table.remove(args, 1) end
+                return request({ op = "weather", kind = kind, key = key, values = args })
+            end
+            local result = original(...)
+            -- an edit changes the numbers of a keyframe, which the engine does not watch
+            weather.publish()
+            return result
+        end
+    end
+    local editor_level = setmetatable({ set_weather = function(name, forced)
+        if not IIsHost() then return request({ op = "weather", kind = "cycle", values = { name, forced == true } }) end
+        return OLD_set_weather(name, forced)
+    end }, { __index = level })
+    local editor = ui_debug_weather.WeatherEditor
+    local editor_env = getfenv(editor.Apply)
+    editor_env.weather, editor_env.level = editor_weather, editor_level
+    getfenv(ui_debug_lighting.LightEditor.OnSelectWeather).level = editor_level
+    for _, name in ipairs({ "Apply", "Refresh", "On_Weather", "Update", "Viewer_Update", "Viewer_Start", "OnBTN_Resume" }) do
+        local original = editor[name]
+        editor[name] = function(self, ...)
+            if not CoopManager:debug_allowed() then return end
+            return original(self, ...)
+        end
+    end
+    editor.PauseEngine = function(self, state)
+        if not IIsHost() then return request({ op = "weather", kind = "pause", values = { state == true } }) end
+        return OLD_pause_engine(self, state)
+    end
+    local lighting = ui_debug_lighting.LightEditor
+    local OLD_select_weather = lighting.OnSelectWeather
+    lighting.OnSelectWeather = function(self, ...)
+        if not CoopManager:debug_allowed() then return end
+        return OLD_select_weather(self, ...)
+    end
+end

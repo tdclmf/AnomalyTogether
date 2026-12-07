@@ -1,0 +1,243 @@
+-- Zone Cars: the host owns the cars' world (trunk boxes, fuel, repairs, the list of tracked cars); a peer drives and sees its own cockpit, and asks the host for what changes the world.
+
+local OLD_ensure_storage = zonecars_trunks and zonecars_trunks.ensure_storage
+local OLD_track = vehicle_service and vehicle_service.track
+local OLD_nearby = vehicle_service and vehicle_service.nearby
+local OLD_press = zonecars_doors and zonecars_doors.on_before_key_press
+local NO_SEAT = 65535 -- what SeatOf answers for a player who sits in no seat of the car
+local asked = {} -- host: player id -> the car a peer refuels, which the provider would look for through the host's crosshair
+local peer_travel = {} -- host: player id -> the travel record of that player's car, which the provider reads as its own while it runs as that player
+
+-- SEATS
+
+-- a passenger gets out at its own seat: where that seat has a door with the provider's animation the door opens, anywhere else
+-- the exit is at once. The provider's own exit opens the driver's door, which is not the passenger's to open.
+-- The provider vetoes a use away from its two front doors; a car has no rear doors to animate, so such a use is the engine's seat
+-- pick: the player sits at the seat the crosshair is on, from whichever side.
+local function seat_press(dik, bind, dis, flags)
+    local seated = db.actor:get_attached_vehicle()
+    if seated and bind == key_bindings.kUSE and not seated:get_car():DrivenByThisMachine() then
+        if zonecars_doors.pending then return OLD_press(dik, bind, dis, flags) end
+        local side = seated:get_car():LocalSeatDoor()
+        local bone = side ~= "" and seated:get_bone_id(side .. "_door")
+        if not bone or bone == 65535 or not zonecars_doors.usable(seated) or not zonecars_doors.start_visual(seated, bone) then return end
+        zonecars_doors.closing[seated:id()] = nil
+        zonecars_doors.use_down = dik
+        zonecars_doors.pending = { id = seated:id(), section = seated:section(), bone = bone, key = dik, inside = true,
+            at = time_global() + 850, phase = "opening" }
+        flags.ret_value = false
+        return
+    end
+    OLD_press(dik, bind, dis, flags)
+    if bind ~= key_bindings.kUSE or dis or flags.ret_value ~= false or db.actor:get_attached_vehicle() or zonecars_trunks.session then return end
+    local car = level.get_target_obj()
+    -- an open door animation or a trunk session is the provider's own use
+    if not car or not IsCar(car) or level.get_target_dist() > 2.8 or car:get_attachment("zonecars_door_animation") then return end
+    db.actor:attach_vehicle(car, false)
+end
+
+-- HOST
+
+-- the provider's arrival search knows one traveller, the host, and only the host's machine can move a car; the peers leave before the world is saved, so their cars are noted now
+local function note_peer_cars()
+    local own = db.actor:get_attached_vehicle()
+    local saved = vehicle_travel.saved
+    saved.peer_cars, saved.peer_riders = {}, {}
+    for id, player in pairs(CoopManager:Players()) do
+        local car = player:get_attached_vehicle()
+        if car and id ~= db.actor:id() and vehicle_travel.whitelist[car:section()] then
+            local seat = car:get_car():SeatOf(player)
+            -- a passenger is not the traveller: it is put back in its seat once its car has come
+            if seat ~= 0 and seat ~= NO_SEAT then
+                saved.peer_riders[id] = { car = car:id(), seat = seat }
+            elseif not (own and own:id() == car:id()) then
+                saved.peer_cars[car:id()] = { player = id, id = car:id(), section = car:section(), source = level.name(),
+                    heading = car:angle().x, allow_unlisted = vehicle_travel.modded_travel_enabled() }
+            end
+        end
+    end
+end
+
+-- each noted car runs the provider's search as its own travel, once its player has arrived
+local function place_peer_cars()
+    local saved = vehicle_travel.saved
+    for id, rider in pairs(saved.peer_riders or {}) do
+        local player = CoopManager:Players()[id]
+        if player and level.object_by_id(rider.car) then
+            saved.peer_riders[id] = nil
+            IRpcToActor(player, "at_zonecars_patch", "OnSeat", ISerialize({ id = rider.car, seat = rider.seat }))
+        end
+    end
+    local noted = saved.peer_cars
+    if not noted then return end
+    for car_id, travel in pairs(noted) do
+        local player = CoopManager:Players()[travel.player]
+        if player then
+            travel.target, travel.dest_vid = level.name(), player:level_vertex_id()
+            local record = { pending = travel }
+            peer_travel[player:id()] = record
+            IRunAs(player, nil, vehicle_travel.process)
+            if not record.pending then
+                noted[car_id] = nil
+                -- the provider seated the host's copy of the player; the seat is the owner's state, which everyone else reads from it
+                if player:get_attached_vehicle() then IRpcToActor(player, "at_zonecars_patch", "OnSeat", ISerialize({ id = car_id })) end
+            end
+        end
+    end
+end
+
+function OnSeat(data)
+    local car = level.object_by_id(data.id)
+    if not car or db.actor:get_attached_vehicle() then return end
+    if data.seat then car:get_car():RequestSeat(data.seat) end
+    db.actor:attach_vehicle(car, true)
+end
+
+function OnWorldStateRequest()
+    if not IIsHost() then return end
+    OnICustomScriptAction("at_zonecars_patch", "OnWorldState", ISerialize({ saved = zonecars_trunks.saved, owned = vehicle_service.owned }), false, 0)
+end
+
+function OnRefuel(data)
+    if not IIsHost() then return end
+    local actor = CoopManager:RpcSender()
+    asked[actor:id()] = data.car
+    IRunAs(actor, nil, vehicle_service.action_refuel, level.object_by_id(data.item))
+    asked[actor:id()] = nil
+end
+
+function OnTrack(data)
+    if not IIsHost() then return end
+    vehicle_service.track(level.object_by_id(data.id))
+end
+
+function OnSetHealth(data)
+    if not IIsHost() then return end
+    zonecars_repair.set_health(level.object_by_id(data.id), data.health)
+end
+
+-- data is the session the provider expects; a box the player is about to open was brought online by the menu before it
+function OnStorage(data)
+    if not IIsHost() then return end
+    IRunAs(CoopManager:RpcSender(), nil, zonecars_trunks.ensure_storage, data, level.object_by_id(data.id))
+    MPMain_Loot_STOGETHER.OnTreasureLootRequest({ id = data.box_id })
+end
+
+-- PEER
+
+function OnWorldState(data)
+    zonecars_trunks.saved, vehicle_service.owned = data.saved, data.owned
+    local s = zonecars_trunks.session
+    if s and s.phase == "requesting" and data.saved[s.identity] then
+        s.box_id, s.phase, s.deadline = data.saved[s.identity].box_id, "waiting_box", time_global() + 6000
+    end
+end
+
+-- The car radio: a receiver sounds for its own player only. What this machine's receivers play is announced, and every other player hears it
+-- as the receiver itself sounds (MPMain_Radio): loud inside the car, quiet and fading around it.
+local radio_tick, radio_keys = 0, {}
+
+local function radio_announce()
+    if time_global() < radio_tick then return end
+    radio_tick = time_global() + 100
+    local live, sources = {}, zonecars_radio.sources
+    for car_id, receiver in pairs(zonecars_radio.receivers) do
+        local source = receiver.enabled and sources[receiver.selected]
+        local sound = source and (source.kind == 1 and source.station and source.station.sound or receiver.sound)
+        local key = "z" .. db.actor:id() .. "_" .. car_id
+        live[key] = true
+        MPMain_Radio_STOGETHER.Announce(key, sound and sound:playing() and sound or nil, receiver.volume, car_id)
+    end
+    for key in pairs(radio_keys) do
+        if not live[key] then MPMain_Radio_STOGETHER.Announce(key, nil) end
+    end
+    radio_keys = live
+end
+
+function Patch()
+    if not zonecars_trunks or not zonecars_repair or not vehicle_service or not vehicle_travel or not vehicle_dealer or not zonecars_vasyan
+        or not zonecars_engine_wear or not zonecars_manual or not zonecars_ignition or not zonecars_handbrake or not zonecars_rear_lights
+        or not zonecars_driver or not zonecars_dealers or not zonecars_doors then return end
+    -- the callbacks run in no fixed order, so the provider's own handler runs inside ours
+    UnregisterScriptCallback("on_before_key_press", OLD_press)
+    RegisterScriptCallback("on_before_key_press", seat_press)
+    -- a box stays online once opened: taking it offline or moving it would pull it from under another player who has it open
+    zonecars_trunks.release_online = NOP
+    -- the provider knows one seat; a passenger's machine runs nothing that belongs to the driver
+    for _, provider in ipairs({ zonecars_engine_wear, zonecars_manual, zonecars_ignition, zonecars_handbrake, zonecars_rear_lights }) do
+        local OLD_current = provider.current
+        provider.current = function()
+            local car = OLD_current()
+            return car and car:get_car():DrivenByThisMachine() and car or nil
+        end
+    end
+    zonecars_driver.zonecars_developer_view = { hands_hidden = function()
+        return zonecars_developer_view.hands_hidden() or not db.actor:get_attached_vehicle():get_car():DrivenByThisMachine()
+    end }
+    if zonecars_radio then RegisterScriptCallback("actor_on_update", radio_announce) end
+    if IIsHost() then
+        -- the provider keeps one travel record, the host's; run as another player, it reads and writes that player's car travel
+        local host_saved = rawget(vehicle_travel, "saved")
+        rawset(vehicle_travel, "saved", nil)
+        setmetatable(vehicle_travel, {
+            __index = function(_, name)
+                if name ~= "saved" then return _G[name] end
+                return db.actor and db.actor:id() ~= 0 and peer_travel[db.actor:id()] or host_saved
+            end,
+            __newindex = function(_, name, value)
+                if name == "saved" then host_saved = value else rawset(vehicle_travel, name, value) end
+            end })
+        RegisterScriptCallback("coop_player_left", function(id) peer_travel[id] = nil end)
+        vehicle_service.nearby = function()
+            local id = asked[db.actor:id()]
+            return id and level.object_by_id(id) or OLD_nearby()
+        end
+        zonecars_trunks.ensure_storage = function(s, car, purpose)
+            local entry = zonecars_trunks.saved[s.identity]
+            s.box_id = entry and entry.box_id
+            OLD_ensure_storage(s, car, purpose)
+            OnWorldStateRequest()
+        end
+        vehicle_service.track = function(obj)
+            local known = table.size(vehicle_service.owned)
+            OLD_track(obj)
+            if table.size(vehicle_service.owned) ~= known then OnWorldStateRequest() end
+        end
+        -- a dealer's arrival is news for everyone, not only for the machine that spawns the dealer
+        vehicle_dealer.news_manager = setmetatable({ send_tip = function(actor, text, ...)
+            if text ~= "vd_arrival" and text ~= "zv_arrival" then return news_manager.send_tip(actor, text, ...) end
+            for _, player in pairs(CoopManager:Players()) do
+                IRunAs(player, nil, news_manager.send_tip, player, text, ...)
+            end
+        end }, { __index = news_manager })
+        zonecars_vasyan.news_manager = vehicle_dealer.news_manager
+        RegisterScriptCallback("coop_level_changing", note_peer_cars)
+        RegisterScriptCallback("actor_on_update", place_peer_cars)
+        return
+    end
+    vehicle_service.action_refuel = function(item)
+        local car = vehicle_service.nearby()
+        OnICustomScriptAction("at_zonecars_patch", "OnRefuel", ISerialize({ item = item:id(), car = car and car:id() }), true, 0)
+    end
+    vehicle_service.track = function(car)
+        if vehicle_service.owned[car:id()] then return end
+        OnICustomScriptAction("at_zonecars_patch", "OnTrack", ISerialize({ id = car:id() }), true, 0)
+    end
+    -- the repair reads back the health it set
+    zonecars_repair.set_health = function(car, value)
+        car:get_car():SetfHealth(value)
+        OnICustomScriptAction("at_zonecars_patch", "OnSetHealth", ISerialize({ id = car:id(), health = value }), true, 0)
+    end
+    -- the session has no box to wait for until the host names it, so it idles in a phase of its own
+    zonecars_trunks.ensure_storage = function(s, car, purpose)
+        s.phase, s.wait_for = "requesting", purpose or "inventory"
+        OnICustomScriptAction("at_zonecars_patch", "OnStorage", ISerialize({ id = car:id(), identity = s.identity }), true, 0)
+    end
+    zonecars_trunks.cleanup_destroyed = NOP
+    -- the dealers, the mechanic and his chair are the host's world: a peer's loop only reads it, and the host's setting decides
+    -- whether they exist, so the peer never moves, releases or hides what the host placed
+    vehicle_dealer.TeleportObject, zonecars_vasyan.TeleportObject = NOP, NOP
+    zonecars_dealers.cleanup = NOP
+    zonecars_dealers.enabled = RETURN_TRUE
+    RegisterScriptCallback("coop_alife_ready", function() OnICustomScriptAction("at_zonecars_patch", "OnWorldStateRequest", "", true, 0) end)
+end
