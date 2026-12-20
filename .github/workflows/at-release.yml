@@ -1,0 +1,56 @@
+name: Publish Netsync
+run-name: Netsync ${{ inputs.build_id }} (${{ inputs.mode }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: "Netsync build ID from the draft, e.g. 20261220.001"
+        required: true
+        type: string
+      checksum:
+        description: "SHA-256 of the approved local SHA256SUMS.txt"
+        required: true
+        type: string
+      mode:
+        description: "Validate checks the draft without signing or publishing"
+        required: true
+        type: choice
+        options: [validate, publish]
+        default: validate
+
+permissions: {}
+concurrency:
+  group: netsync-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'tdclmf/AnomalyTogether' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    environment: netsync-release
+    timeout-minutes: 210
+    permissions:
+      contents: write
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+      CHECKSUM: ${{ inputs.checksum }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/release
+      - name: Validate approved draft and prepare file hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -I .github/release/publish.py prepare
+      - name: Verify the signing identity and sign the manifest and index
+        if: inputs.mode == 'publish'
+        env:
+          AT_SIGNING_KEY: ${{ secrets.AT_SIGNING_KEY }}
+        run: ./.github/release/sign.ps1
+      - name: Publish the verified build, then update the stable index
+        if: inputs.mode == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -I .github/release/publish.py publish
